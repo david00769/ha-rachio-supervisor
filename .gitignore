@@ -8,3 +8,15 @@ dist/
 build/
 project-memory/
 .env
+
+
+.venv/
+venv/
+env/
+*.py[cod]
+*.egg-info/
+.uv-cache/
+.hypothesis/
+.tox/
+node_modules/
+.build/
