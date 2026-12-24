@@ -138,6 +138,30 @@ class World:
                 if (domain, service) == ("rachio", "start_watering")]
 
 
+class FakeStore:
+    """Stands in for Home Assistant's Store: one JSON blob, shared between coordinators."""
+
+    def __init__(self, data=None, *, load_raises=False, save_raises=False, world=None) -> None:
+        self.data = data
+        self.load_raises = load_raises
+        self.save_raises = save_raises
+        self.world = world
+        self.saves: list[dict] = []
+        self.starts_seen_at_save: list[int] = []
+
+    async def async_load(self):
+        if self.load_raises:
+            raise OSError("unreadable")
+        return self.data
+
+    async def async_save(self, data):
+        if self.save_raises:
+            raise OSError("disk full")
+        self.starts_seen_at_save.append(len(self.world.starts) if self.world else -1)
+        self.data = data
+        self.saves.append(data)
+
+
 class WateringCase(unittest.TestCase):
     """Builds the coordinator over a World and drives one update per tick."""
 
@@ -174,7 +198,7 @@ class WateringCase(unittest.TestCase):
             async_add_executor_job=executor,
             services=SimpleNamespace(async_call=service),
         )
-        entry = SimpleNamespace(
+        self.entry = SimpleNamespace(
             entry_id="supervisor", title="Test",
             data={
                 "rachio_config_entry_id": "rachio",
@@ -186,8 +210,8 @@ class WateringCase(unittest.TestCase):
             },
             options={},
         )
-        self.coordinator = RachioSupervisorCoordinator(self.hass, entry)
-        self.coordinator.hass = self.hass
+        self.store = FakeStore({"lockouts": {}}, world=world)
+        self.coordinator = self.new_coordinator(self.store)
         for patcher in (
             patch.object(coordinator_module.dt_util, "now", lambda *_a: world.now),
             patch.object(coordinator_module, "RachioClient", lambda _key: FakeRachioClient(world)),
@@ -195,6 +219,13 @@ class WateringCase(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def new_coordinator(self, store) -> RachioSupervisorCoordinator:
+        """A fresh coordinator, as after a restart or an options reload."""
+        coordinator = RachioSupervisorCoordinator(self.hass, self.entry)
+        coordinator.hass = self.hass
+        coordinator._store = store
+        return coordinator
 
     def tick(self, when: datetime | None = None, *, reconcile: bool = True):
         """Run one coordinator update at `when` (default: the world's clock)."""
@@ -275,7 +306,7 @@ class SkipIsFreshAndNothingRanSinceTests(WateringCase):
         self.assertEqual(self.world.starts, [])
 
     def test_observe_first_never_starts(self) -> None:
-        self.coordinator.entry.data["observe_first"] = True
+        self.entry.data["observe_first"] = True
         self.world.skip(self.world.at(1))
         self.tick()
         self.assertEqual(self.world.starts, [])
@@ -302,6 +333,61 @@ class RecommendationsOutliveTheDayTests(WateringCase):
         self.world.skip(self.world.at(5, days=-1))
         self.world.watering(self.world.at(2), rule="rule-a")
         self.assertEqual(self.schedule(self.tick()).catch_up_candidate, "not_needed")
+
+
+class LockoutsSurviveRestartTests(WateringCase):
+    """One skip is answered at most once, even across restarts and options reloads."""
+
+    def test_a_restart_or_options_reload_does_not_water_the_same_skip_again(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+        self.coordinator = self.new_coordinator(self.store)
+        self.tick(self.world.at(3, 40))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_missing_store_never_starts_a_skip_older_than_this_start_up(self) -> None:
+        self.coordinator = self.new_coordinator(FakeStore(None, world=self.world))
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.world.skip(self.world.at(3, 45), event_id="evt-skip-2")
+        self.tick(self.world.at(6, 0))
+        self.assertEqual(len(self.world.starts), 1)  # a skip logged after start-up is fine
+
+    def test_an_unreadable_store_never_starts_an_older_skip(self) -> None:
+        self.coordinator = self.new_coordinator(FakeStore(None, load_raises=True, world=self.world))
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_the_lockout_is_saved_before_the_start_call(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.store.starts_seen_at_save[:1], [0])
+        self.assertIn("rule-a|evt-skip-1", self.store.data["lockouts"])
+
+    def test_a_save_that_raises_does_not_start_and_does_not_crash(self) -> None:
+        self.coordinator = self.new_coordinator(
+            FakeStore({"lockouts": {}}, save_raises=True, world=self.world)
+        )
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_lockouts_older_than_eight_days_are_dropped_when_saved(self) -> None:
+        old = self.world.at(1, days=-9).isoformat()
+        recent = self.world.at(1, days=-2).isoformat()
+        self.coordinator = self.new_coordinator(FakeStore(
+            {"lockouts": {"rule-a|old": {"decision_at": old},
+                          "rule-a|recent": {"decision_at": recent}}},
+            world=self.world,
+        ))
+        self.world.skip(self.world.at(1))
+        self.tick()
+        saved = self.coordinator._store.data["lockouts"]
+        self.assertNotIn("rule-a|old", saved)
+        self.assertIn("rule-a|recent", saved)
 
 
 if __name__ == "__main__":

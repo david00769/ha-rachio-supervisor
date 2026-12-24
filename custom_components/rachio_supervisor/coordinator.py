@@ -61,6 +61,8 @@ from .const import (
     WEBHOOK_CONST_ID,
 )
 from .catch_up_rules import (
+    history_block_reason,
+    prune_lockouts,
     rule_zone_ids,
     timing_block_reason,
     watering_since_skip,
@@ -2903,6 +2905,7 @@ def evaluate_catch_up_decision(
     standby_active: bool,
     safe_window_end_hour: int,
     lockouts: dict[str, dict[str, object]],
+    history_since: datetime | None = None,
 ) -> dict[str, object]:
     """Evaluate the current site-level catch-up decision."""
     latest_decision: dict[str, object] = {
@@ -2972,7 +2975,10 @@ def evaluate_catch_up_decision(
                         }
                     )
                 elif (
-                    timing_reason := timing_block_reason(
+                    timing_reason := history_block_reason(
+                        schedule.last_skip_at, history_since
+                    )
+                    or timing_block_reason(
                         schedule.last_skip_at, current, safe_window_end_hour
                     )
                 ):
@@ -3495,6 +3501,15 @@ def _apply_schedule_next_runs(evidence: RachioEvidenceSnapshot) -> None:
         )
 
 
+def _lockout_store(hass: HomeAssistant, entry_id: str):
+    """Return the persistent store for answered skips, or None where Home Assistant lacks one."""
+    try:
+        from homeassistant.helpers.storage import Store
+    except ImportError:
+        return None
+    return Store(hass, 1, f"{DOMAIN}.{entry_id}.catch_up_lockouts")
+
+
 class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
     """Scaffold coordinator for the public seed."""
 
@@ -3524,6 +3539,9 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         self._last_notified_decision_key: str | None = None
         self._notified_auto_cleared_flow_alert_ids: set[str] = set()
         self._lockouts: dict[str, dict[str, object]] = {}
+        self._store = _lockout_store(hass, entry.entry_id)
+        self._lockouts_loaded = False
+        self._history_since: datetime | None = None
         self._auto_moisture_write_lockouts: dict[str, dict[str, object]] = {}
         self._moisture_write_status_by_rule: dict[str, str] = {}
         self._moisture_evidence_cache: dict[str, MoistureEvidenceCacheEntry] = {}
@@ -3870,6 +3888,38 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 rule_id=schedule.rule_id,
             )
 
+    async def _async_load_lockouts(self, current: datetime) -> None:
+        """Load answered skips once. If they cannot be read, older skips are left alone."""
+        if getattr(self, "_lockouts_loaded", True):
+            return
+        self._lockouts_loaded = True
+        store = getattr(self, "_store", None)
+        try:
+            data = await store.async_load() if store is not None else None
+        except Exception:  # unreadable store: behave as if there is no history
+            data = None
+        stored = data.get("lockouts") if isinstance(data, dict) else None
+        if isinstance(stored, dict):
+            self._lockouts = prune_lockouts(
+                {str(key): value for key, value in stored.items() if isinstance(value, dict)},
+                current,
+            )
+            self._history_since = None
+        else:
+            self._history_since = current
+
+    async def _async_save_lockouts(self, current: datetime) -> bool:
+        """Persist answered skips; False when saving raised, so nothing may start."""
+        store = getattr(self, "_store", None)
+        if store is None:
+            return True
+        self._lockouts = prune_lockouts(self._lockouts, current)
+        try:
+            await store.async_save({"lockouts": self._lockouts})
+        except Exception:
+            return False
+        return True
+
     async def _async_execute_catch_up_decision(
         self,
         decision: dict[str, object],
@@ -3889,6 +3939,15 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
 
         executed = dict(decision)
         executed["decision_at"] = executed.get("decision_at") or current.isoformat()
+        self._lockouts[decision_key] = {
+            "zone_label": executed.get("zone_label") or executed.get("schedule_name"),
+            "decision_at": executed["decision_at"],
+            "status": "starting",
+            "source": source,
+        }
+        if not await self._async_save_lockouts(current):
+            del self._lockouts[decision_key]
+            raise ValueError("The catch-up start was not recorded, so it was not run.")
         await self.hass.services.async_call(
             "rachio",
             "start_watering",
@@ -3900,12 +3959,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         )
         executed["status"] = "executed"
         executed["execution_source"] = source
-        self._lockouts[decision_key] = {
-            "zone_label": executed.get("zone_label") or executed.get("schedule_name"),
-            "decision_at": executed["decision_at"],
-            "status": "executed",
-            "source": source,
-        }
+        self._lockouts[decision_key]["status"] = "executed"
         self._latest_catch_up_decision = executed
         return executed
 
@@ -3936,6 +3990,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
     async def _async_update_data(self) -> SupervisorSnapshot:
         """Return the current site-level supervision snapshot."""
         current = dt_util.now()
+        await self._async_load_lockouts(current)
         data = {**self.entry.data, **self.entry.options}
         observe_first = data.get(CONF_OBSERVE_FIRST, True)
         mode = "observe_only" if observe_first else "active_supervision"
@@ -4265,6 +4320,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 standby_active=standby_state == "on",
                 safe_window_end_hour=safe_window_end_hour,
                 lockouts=self._lockouts,
+                history_since=self._history_since,
             )
             decision["decision_at"] = current.isoformat()
             if (
@@ -4272,11 +4328,18 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 and not observe_first
                 and decision.get("zone_entity_id")
             ):
-                decision = await self._async_execute_catch_up_decision(
-                    decision,
-                    current=current,
-                    source="automatic_supervision",
-                )
+                try:
+                    decision = await self._async_execute_catch_up_decision(
+                        decision,
+                        current=current,
+                        source="automatic_supervision",
+                    )
+                except ValueError:
+                    decision = {
+                        **decision,
+                        "status": "deferred",
+                        "reason": "start_not_recorded",
+                    }
             self._latest_catch_up_decision = decision
             if notifications_enabled and decision["status"] in {"executed", "deferred"}:
                 decision_key = str(decision["decision_key"])

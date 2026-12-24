@@ -81,3 +81,39 @@ def timing_block_reason(
     if current.hour >= safe_window_end_hour:
         return "outside_safe_window"
     return None
+
+
+LOCKOUT_RETENTION = timedelta(days=8)
+
+
+def history_block_reason(skip_at_text: object, history_since: datetime | None) -> str | None:
+    """Without a readable lockout history, only skips logged after start-up may start.
+
+    A lockout store that is missing, corrupt or unreadable cannot say which
+    skips were already answered, so older skips are left alone.
+    """
+    if history_since is None:
+        return None
+    try:
+        skip_at = datetime.fromisoformat(str(skip_at_text))
+    except ValueError:
+        return "skip_time_unknown"
+    if skip_at.tzinfo is None or history_since.tzinfo is None or skip_at < history_since:
+        return "skip_before_history"
+    return None
+
+
+def prune_lockouts(
+    lockouts: dict[str, dict[str, object]], current: datetime
+) -> dict[str, dict[str, object]]:
+    """Drop lockouts older than the retention period; keep any that cannot be dated."""
+    kept: dict[str, dict[str, object]] = {}
+    for key, value in lockouts.items():
+        try:
+            at = datetime.fromisoformat(str(value.get("decision_at")))
+            old = at.tzinfo is not None and current.tzinfo is not None and current - at > LOCKOUT_RETENTION
+        except (ValueError, AttributeError):
+            old = False
+        if not old:
+            kept[key] = value
+    return kept
