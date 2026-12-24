@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 WATERING_EVENT_TYPES = frozenset({"SCHEDULE_STATUS", "ZONE_STATUS"})
 WATERING_EVENT_SUFFIXES = ("STARTED", "COMPLETED", "STOPPED")
@@ -197,6 +198,21 @@ class EvidenceContext:
     age: timedelta | None = None
     health: str = "unknown"
     signals: tuple[str, ...] = ()
+    time_zone: str | None = None
+
+
+def controller_now(current: datetime, time_zone: str | None) -> datetime | None:
+    """Return `current` on the controller's own clock, or None when its zone is unknown.
+
+    Rachio writes the time zone as an IANA name. Home Assistant may run in
+    another zone, so the day and the window are judged on the controller's clock.
+    """
+    if not time_zone:
+        return None
+    try:
+        return current.astimezone(ZoneInfo(str(time_zone)))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
 
 
 def evidence_block_reason(evidence: EvidenceContext) -> str | None:
@@ -207,4 +223,6 @@ def evidence_block_reason(evidence: EvidenceContext) -> str | None:
         return "evidence_unhealthy"
     if any(signal not in {"on", "off"} for signal in evidence.signals):
         return "controller_signal_unknown"
+    if controller_now(datetime.fromtimestamp(0).astimezone(), evidence.time_zone) is None:
+        return "controller_time_zone_unknown"
     return None

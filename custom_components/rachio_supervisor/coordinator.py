@@ -63,6 +63,7 @@ from .const import (
 from .catch_up_rules import (
     history_block_reason,
     EvidenceContext,
+    controller_now,
     RainContext,
     evidence_block_reason,
     forecast_today_mm,
@@ -293,6 +294,7 @@ class RachioEvidenceSnapshot:
     upcoming_runs_status: str = "unavailable"
     upcoming_runs_updated_at: str | None = None
     captured_at: str | None = None
+    controller_time_zone: str | None = None
     rule_zone_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
@@ -3034,7 +3036,9 @@ def evaluate_catch_up_decision(
                         schedule.last_skip_at, history_since
                     )
                     or timing_block_reason(
-                        schedule.last_skip_at, current, safe_window_end_hour
+                        schedule.last_skip_at,
+                        controller_now(current, evidence.time_zone) or current,
+                        safe_window_end_hour,
                     )
                 ):
                     concrete_defers.append(
@@ -3492,6 +3496,7 @@ def build_rachio_evidence(
     schedule_snapshots.sort(key=lambda snapshot: snapshot.name.lower())
     return RachioEvidenceSnapshot(
         captured_at=now.isoformat(),
+        controller_time_zone=str(controller.get("timeZone") or "") or None,
         rule_zone_ids=rule_zone_map,
         controller_name=controller_name,
         controller_id=controller_id,
@@ -4432,6 +4437,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                     ),
                     health=health,
                     signals=(rain_state, rain_delay_state, standby_state),
+                    time_zone=evidence.controller_time_zone,
                 ),
                 rain=RainContext(
                     source_configured=rain_source_mode != RAIN_SOURCE_MODE_NONE,

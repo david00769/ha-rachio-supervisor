@@ -1522,7 +1522,8 @@ class QuickRunServiceTests(unittest.TestCase):
 
 
 _TRUSTED = EvidenceContext(
-    age=timedelta(minutes=1), health="healthy", signals=("off", "off", "off")
+    age=timedelta(minutes=1), health="healthy", signals=("off", "off", "off"),
+    time_zone="Australia/Sydney",
 )
 
 

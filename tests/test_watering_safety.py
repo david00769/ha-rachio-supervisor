@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-from datetime import datetime, timedelta
+from datetime import timezone, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -525,6 +525,53 @@ class EvidenceMustBeFreshAndClearTests(WateringCase):
     def test_a_failed_fresh_read_does_not_start(self) -> None:
         self.world.skip(self.world.at(1))
         self.world.events_fail_after = 1  # the evidence read works, the re-read fails
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+
+class ControllerClockTests(WateringCase):
+    """Day and window are judged on the controller's own clock, not Home Assistant's."""
+
+    def utc(self, local: datetime) -> datetime:
+        return local.astimezone(timezone.utc)
+
+    def test_a_home_assistant_running_in_utc_still_starts_in_the_controllers_morning(self) -> None:
+        self.world.skip(datetime(2026, 11, 10, 1, 0, tzinfo=SYDNEY))
+        self.tick(self.utc(datetime(2026, 11, 10, 7, 30, tzinfo=SYDNEY)))  # 20:30 UTC the day before
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_the_window_closes_on_the_controllers_clock(self) -> None:
+        self.world.skip(datetime(2026, 11, 10, 1, 0, tzinfo=SYDNEY))
+        self.tick(self.utc(datetime(2026, 11, 10, 8, 30, tzinfo=SYDNEY)))  # 21:30 UTC
+        self.assertEqual(self.world.starts, [])
+
+    def test_summer_time_starting_counts_real_elapsed_time(self) -> None:
+        # 2026-10-04: clocks jump 02:00 to 03:00 in Sydney. 01:00 to 03:30 is 1.5 hours.
+        self.world.now = datetime(2026, 10, 4, 3, 30, tzinfo=SYDNEY)
+        self.world.skip(datetime(2026, 10, 4, 1, 0, tzinfo=SYDNEY))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.tick(datetime(2026, 10, 4, 4, 5, tzinfo=SYDNEY))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_summer_time_ending_counts_real_elapsed_time(self) -> None:
+        # 2027-04-04: clocks go back 03:00 to 02:00. 02:10 (first pass, +11) to
+        # 03:30 (+10) is 2 hours 20 minutes really, but only 80 minutes on the wall clock.
+        self.world.skip(datetime(2027, 4, 4, 2, 10, tzinfo=SYDNEY, fold=0))
+        self.tick(datetime(2027, 4, 4, 3, 30, tzinfo=SYDNEY))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_an_unknown_time_zone_never_starts(self) -> None:
+        self.world.controller["timeZone"] = "Not/AZone"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"],
+                         "controller_time_zone_unknown")
+
+    def test_a_missing_time_zone_never_starts(self) -> None:
+        del self.world.controller["timeZone"]
+        self.world.skip(self.world.at(1))
         self.tick()
         self.assertEqual(self.world.starts, [])
 
