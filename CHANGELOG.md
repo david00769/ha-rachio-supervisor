@@ -31,7 +31,8 @@ itself: the default is still observe and recommend only.
   from Home Assistant and report Rachio errors as service errors. If you
   turned moisture write-back on before this version, it sent the whole number
   (24) where Rachio expects a fraction (0.24): check the moisture levels Rachio
-  now holds for those zones and correct any that look wrong.
+  now holds for those zones and correct any that look wrong. The
+  corrected write has not yet been tried on a live controller.
 - Diagnostics, attributes and repair texts now include fewer configuration
   values. If a dashboard or template uses `controller_id`, `source_label`,
   `source_entity` or the webhook sensor's detail attributes, update it. The rain
