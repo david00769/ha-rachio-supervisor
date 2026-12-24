@@ -16,13 +16,22 @@ itself: the default is still observe and recommend only.
   hours old, and Rachio's evidence under 30 minutes old.
 - Rain seen is the larger of the skip's figure and your gauge, plus Rachio's
   forecast for today when it is dated. A gauge that has not reported for six
-  hours, or an undated forecast, blocks the start.
+  hours, or an undated forecast, blocks the start. A Weather Underground
+  reading has the same six-hour limit, and a reading with no usable time blocks
+  the start too.
+- A start record with a date in the future or one that cannot be read holds
+  other starts back only for its runtime, not for ever.
+- Each later outcome of a catch-up (started, failed, not saved) is notified
+  once, even after a "waiting" notice for the same skip.
 - A schedule chosen for both missed-run recovery and catch-up is never started
   automatically.
 - Moisture write-back follows one set of rules for manual, bulk and automatic
   writes, sends Rachio a fraction of one (24 percent as 0.24), writes each zone
   at most once every 24 hours, and the write services now work when called
-  from Home Assistant and report Rachio errors as service errors.
+  from Home Assistant and report Rachio errors as service errors. If you
+  turned moisture write-back on before this version, it sent the whole number
+  (24) where Rachio expects a fraction (0.24): check the moisture levels Rachio
+  now holds for those zones and correct any that look wrong.
 - Diagnostics, attributes and repair texts now include fewer configuration
   values. If a dashboard or template uses `controller_id`, `source_label`,
   `source_entity` or the webhook sensor's detail attributes, update it. The rain

@@ -17,6 +17,10 @@ Out of the box Rachio Supervisor only **observes and recommends**. It never
 starts watering, and it never changes Rachio, until you turn that on yourself.
 Moisture write-back and automatic catch-up are both off by default.
 
+The manual services are different: they act when you call them. `run_catch_up_now`
+waters a listed schedule even with observe-first mode on, and the moisture write
+services write when called. Observe-first mode only stops the automatic start.
+
 Automatic catch-up is the one feature that can water. It needs both of these:
 observe-first mode turned off, and the schedule chosen in the catch-up list.
 Before it starts anything it checks that the skip is from today and at least two
