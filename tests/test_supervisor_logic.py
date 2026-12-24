@@ -1549,7 +1549,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             review_state="clear",
             runtime_minutes=9,
             last_run_at=None,
-            last_skip_at="2026-05-10T06:00:00+10:00",
+            last_skip_at="2026-05-10T03:00:00+10:00",
             summary="Driveway Hedge was skipped with insufficient observed rain.",
             threshold_mm=6.35,
             observed_mm=1.0,

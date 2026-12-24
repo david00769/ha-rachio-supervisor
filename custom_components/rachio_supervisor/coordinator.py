@@ -60,6 +60,11 @@ from .const import (
     RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
     WEBHOOK_CONST_ID,
 )
+from .catch_up_rules import (
+    rule_zone_ids,
+    timing_block_reason,
+    watering_since_skip,
+)
 from .discovery import (
     LinkedRachioEntities,
     ScheduleEntityRef,
@@ -222,6 +227,8 @@ class ScheduleSnapshot:
     summary: str
     threshold_mm: float | None
     observed_mm: float | None
+    skip_event_id: str | None = None
+    not_needed_reason: str = "rain_satisfied"
     moisture_last_updated: str | None = None
     rachio_moisture_value: str | None = None
     write_value: str | None = None
@@ -1676,6 +1683,8 @@ def apply_moisture_mapping(
                 catch_up_candidate=schedule.catch_up_candidate,
                 policy_mode=schedule.policy_mode,
                 policy_basis=schedule.policy_basis,
+                skip_event_id=schedule.skip_event_id,
+                not_needed_reason=schedule.not_needed_reason,
                 schedule_entity_id=schedule.schedule_entity_id,
                 zone_entity_id=schedule.zone_entity_id,
                 controller_zone_id=schedule.controller_zone_id,
@@ -2915,7 +2924,7 @@ def evaluate_catch_up_decision(
     confirmed: list[dict[str, object]] = []
     for schedule in schedules:
         decision_key = (
-            f"{schedule.rule_id}|{schedule.last_skip_at or schedule.last_run_at or current.date().isoformat()}"
+            f"{schedule.rule_id}|{schedule.skip_event_id or schedule.last_skip_at or schedule.last_run_at or current.date().isoformat()}"
         )
         summary = schedule.summary or schedule.reason
         if schedule.policy_mode == "auto_catch_up_enabled":
@@ -2962,11 +2971,15 @@ def evaluate_catch_up_decision(
                             "event_id": None,
                         }
                     )
-                elif not in_safe_window(current, safe_window_end_hour):
+                elif (
+                    timing_reason := timing_block_reason(
+                        schedule.last_skip_at, current, safe_window_end_hour
+                    )
+                ):
                     concrete_defers.append(
                         {
                             "status": "deferred",
-                            "reason": "outside_safe_window",
+                            "reason": timing_reason,
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -2994,7 +3007,7 @@ def evaluate_catch_up_decision(
                 concrete_defers.append(
                     {
                         "status": "deferred",
-                        "reason": "rain_satisfied",
+                        "reason": schedule.not_needed_reason,
                         "schedule_name": schedule.name,
                         "zone_label": schedule.zone_entity_id or schedule.name,
                         "zone_entity_id": schedule.zone_entity_id,
@@ -3264,6 +3277,9 @@ def build_rachio_evidence(
         ("WEATHER_INTELLIGENCE_SKIP",),
     )
 
+    rule_zone_map = {
+        str(rule["id"]): rule_zone_ids(rule) for rule in controller_schedule_rules(controller)
+    }
     schedule_snapshots: list[ScheduleSnapshot] = []
     for rule in controller_schedule_rules(controller):
         if not rule.get("enabled"):
@@ -3340,8 +3356,18 @@ def build_rachio_evidence(
             status = "monitoring"
             reason = "No recent completed or skipped schedule event in the inspection window."
 
+        not_needed_reason = "rain_satisfied"
         if skip_event and observed_mm is not None and threshold_mm is not None:
-            if controller_available and observed_mm < threshold_mm:
+            if watering_since_skip(
+                events,
+                skip_event_ms=int(skip_event["eventDate"]),
+                rule_id=rule_id,
+                own_zone_ids=rule_zone_map[rule_id],
+                rule_zone_map=rule_zone_map,
+            ):
+                candidate = "not_needed"
+                not_needed_reason = "watered_since_skip"
+            elif controller_available and observed_mm < threshold_mm:
                 if policy_mode == "auto_catch_up_enabled":
                     candidate = "eligible_auto"
                 else:
@@ -3368,6 +3394,8 @@ def build_rachio_evidence(
                 catch_up_candidate=candidate,
                 policy_mode=policy_mode,
                 policy_basis=policy_basis,
+                skip_event_id=str(skip_event.get("id") or skip_event["eventDate"]) if skip_event else None,
+                not_needed_reason=not_needed_reason,
                 schedule_entity_id=schedule_entity_id,
                 zone_entity_id=zone_entity_id,
                 controller_zone_id=controller_zone_id,
