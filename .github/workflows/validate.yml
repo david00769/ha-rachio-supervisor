@@ -18,7 +18,7 @@ jobs:
       - name: Install validation helpers
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install pyyaml
+          python3 -m pip install pyyaml==6.0.2
       - name: Python syntax
         run: |
           python3 -m py_compile $(find custom_components -name '*.py')
@@ -54,7 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
       - name: Tests against real Home Assistant (offline, no Rachio)
         run: |
           uv run --no-project --python 3.14 --with-requirements tests/requirements-homeassistant.txt \
-            python -m unittest -v tests.test_reporting_homeassistant
+            python -m unittest -v tests.test_reporting_homeassistant tests.test_catch_up_homeassistant
