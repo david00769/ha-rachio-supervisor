@@ -566,7 +566,9 @@ manually accepted rather than treated as proof of extreme soil condition.
 Review acknowledgements are not persisted yet; they reset when the integration
 reloads. Automatic watering remains opt-in and narrow: weather-skip catch-up
 can only execute for explicitly selected schedules, and missed-run recovery is
-still conservative.
+still conservative. Do not run automatic catch-up from two Home Assistants
+that share one controller: each keeps its own record of what it has started, so
+they could both water the same skip.
 
 ## Cron cutover checklist
 
