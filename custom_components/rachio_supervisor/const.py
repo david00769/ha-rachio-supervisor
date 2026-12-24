@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "rachio_supervisor"
 TITLE = "Rachio Supervisor"
-VERSION = "0.2.14"
+VERSION = "0.3.0"
 RACHIO_DOMAIN = "rachio"
 CONF_CLOUDHOOK_URL = "cloudhook_url"
 CONF_WEBHOOK_ID = "webhook_id"

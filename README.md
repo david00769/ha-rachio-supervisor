@@ -11,34 +11,25 @@ does not answer well on its own:
 - Which zones are catch-up candidates, and why?
 - Is the Rachio + Home Assistant evidence chain healthy?
 
-This repository is the initial public seed:
+## What it does, and what it does not
 
-- formal product requirements document
-- public docs / landing page
-- HACS custom integration scaffold
-- recommended Lovelace dashboard package
+Out of the box Rachio Supervisor only **observes and recommends**. It never
+starts watering, and it never changes Rachio, until you turn that on yourself.
+Moisture write-back and automatic catch-up are both off by default.
 
-## What's new in 0.2.13 and 0.2.14
+Automatic catch-up is the one feature that can water. It needs both of these:
+observe-first mode turned off, and the schedule chosen in the catch-up list.
+Before it starts anything it checks that the skip is from today and at least two
+hours old, that nothing has watered since, that no zone is running or about to
+run, that Rachio's own evidence is under 30 minutes old, that a rain gauge you
+configured has reported recently and shows little rain, and that the start was
+saved to disk before it was sent. If any check cannot be made, it does not start.
+Run it from one Home Assistant per controller. A schedule chosen for both
+missed-run recovery and catch-up is never started automatically.
 
-- **Flex schedules** are discovered alongside fixed schedules, and schedules and
-  zones are matched to Home Assistant entities by registry id instead of name.
-- **One row per physical zone** in `Zone overview`, listing every schedule the
-  zone belongs to, with its own watering duration from the next predicted run.
-- **`Upcoming runs` calendar**: Rachio's official 14-day forecast, with
-  predicted skips and their reasons, for any native Calendar card. Next runs
-  everywhere now come from this forecast.
-- **A failed forecast refresh no longer blanks the dashboard**: the last good
-  forecast stays up to 24 hours, marked `stale` with its fetch time.
-- **Clearer rain-source errors**: a Weather Underground failure carries the
-  provider's own message, so `API key is throttled` is told apart from a bad
-  key.
-- **Settings screens show their labels** (the integration ships
-  `translations/en.json`), and the weather summary is written in Home
-  Assistant's units and rounded.
-
-Thanks to [lunaroja](https://github.com/lunaroja) for the Flex, physical-zone
-and calendar work, and for the forecast-units fix in 0.2.12. Details are in the
-[changelog](CHANGELOG.md).
+Release notes are in the [changelog](CHANGELOG.md). Thanks to
+[lunaroja](https://github.com/lunaroja) for the Flex, physical-zone and calendar
+work, and for the forecast-units fix in 0.2.12.
 
 The integration now includes the first cron-replacement runtime path while
 still keeping the default install observe-first:
@@ -67,7 +58,7 @@ still keeping the default install observe-first:
   badges, editable Quick Run minutes, and confirmation-gated Quick Run actions
 - the dashboard card is a packaged Home Assistant resource, not pasted inline
   JavaScript; HACS installs should use a versioned Lovelace resource URL such
-  as `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.2.14` so
+  as `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.3.0` so
   browser and Lovelace caches pick up card updates cleanly
 - actual-rain diagnostics now include source status, reporting window,
   confidence, likely Home Assistant rain-source candidates, and a Rachio
@@ -75,15 +66,15 @@ still keeping the default install observe-first:
 - the coordinator now reads real Rachio public API event history using the
   linked HA `rachio` API key
 - site-level sensors now expose `last run` and `last skip`
-- the site-level sensor surface now also carries legacy-parity aliases for
-  `last run event` and `last skip decision` so migrations can compare the new
+- the site-level sensor surface also carries `last run event` and `last skip
+  decision` aliases (deprecated: use `last run` and `last skip`; they will be
+  removed in a later release) so migrations can compare the new
   integration against an existing operator surface without forcing an immediate
   semantic rename
 - multi-controller accounts now use site-name-aware controller selection instead
   of zone-count-only matching
 - site-level sensors now expose webhook registration health using the linked HA
-  Rachio webhook id/url plus the Home Assistant-managed
-  `homeassistant.rachio:` webhook prefix
+  Rachio webhook: its cloudhook address, or an address ending in its webhook id
 - when fresh Rachio evidence reports a missing or mismatched HA-managed Rachio
   webhook, the integration raises a Home Assistant Repair issue with a guided
   verification flow instead of leaving the dashboard warning as a dead end
@@ -111,7 +102,7 @@ still keeping the default install observe-first:
 - the integration also supports opt-in moisture auto-write per schedule; it is
   off by default, requires global moisture write-back mode, writes only the
   fresh non-boundary mapped HA moisture value into the resolved Rachio zone,
-  and uses a 24-hour same-value cooldown
+  and writes each zone at most once every 24 hours
 - moisture support now uses an explicit per-schedule mapping step in config and
   options instead of guessing by name overlap at runtime
 - the write path now prefers a stable `schedule_entity_id` target and records
@@ -416,7 +407,7 @@ It is aimed at the operational gap between:
 The recommended dashboard uses the packaged zone grid custom card. Add this
 Lovelace resource after installing the integration:
 
-- URL: `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.2.14`
+- URL: `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.3.0`
 - type: `JavaScript module`
 
 The unversioned path also works, but the versioned query is the recommended
@@ -583,7 +574,7 @@ Use this sequence when replacing a local cron supervisor:
 5. Call `rachio_supervisor.evaluate_now` once. This forces fresh Rachio
    evidence, including webhook and optional photo-import evidence, then confirm
    the dashboard card still loads from
-   `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.2.14` or a newer
+   `/rachio_supervisor/rachio-supervisor-zone-grid-card.js?v=0.3.0` or a newer
    installed version query.
 6. Pause the old cron automation after the integration is healthy and publishing
    catch-up decision state.
@@ -623,6 +614,9 @@ a version that is already running.
   watered; it omits runs already started, and Flex predictions move with the
   weather.
 - Each schedule maps to one moisture sensor.
+- Moisture write-back sends Rachio a fraction of one (24 percent as 0.24). That
+  matches Rachio's documentation but has not been checked against a live
+  controller, so leave write-back off until you have tried one write by hand.
 - Forecast-unit behaviour on a US Rachio account is unverified
   ([#2](https://github.com/david00769/ha-rachio-supervisor/issues/2)).
 - Dropdown choices in the settings screens (rain source, forecast units) are

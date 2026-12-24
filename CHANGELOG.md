@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.0 - 2026-12-25
+
+Safety release for automatic catch-up. Nothing here turns watering on by
+itself: the default is still observe and recommend only.
+
+- Automatic catch-up now counts every kind of watering since the skip, from
+  this integration or from Rachio, so a zone that already ran is not watered
+  again. An event it cannot place keeps the recommendation but blocks the
+  automatic start.
+- One start at a time. A start is saved to disk, and read back, before the
+  service is called; if it cannot be saved, nothing starts. A second zone waits
+  until the first has finished, and two calls at the same moment start once.
+- The skip must be from today in the controller's own time zone, at least two
+  hours old, and Rachio's evidence under 30 minutes old.
+- Rain seen is the larger of the skip's figure and your gauge, plus Rachio's
+  forecast for today when it is dated. A gauge that has not reported for six
+  hours, or an undated forecast, blocks the start.
+- A schedule chosen for both missed-run recovery and catch-up is never started
+  automatically.
+- Moisture write-back follows one set of rules for manual, bulk and automatic
+  writes, sends Rachio a fraction of one (24 percent as 0.24), writes each zone
+  at most once every 24 hours, and the write services now work when called
+  from Home Assistant and report Rachio errors as service errors.
+- Diagnostics, attributes and repair texts now include fewer configuration
+  values. If a dashboard or template uses `controller_id`, `source_label`,
+  `source_entity` or the webhook sensor's detail attributes, update it. The rain
+  source is now named "Weather Underground", error notes keep the error type and
+  status, and the webhook sensor gains `webhook_matches_expected`.
+- The degraded-mode check runs on any 5-minute tick, the daily refresh still
+  happens after a late restart, and only real checks count towards recovery.
+- Only this Home Assistant's own webhook counts as registered.
+- Rachio timeouts, dropped connections and unreadable answers are handled as
+  client errors.
+- Per-schedule sensors are created even when the first read of Rachio failed.
+- The README now opens with what the integration does and does not do.
+  The `last run event` and `last skip decision` aliases are deprecated.
+- Tests run against real Home Assistant in CI, with pinned tools.
+
 ## 0.2.14 - 2026-11-22
 
 - A failed `upcoming_runs` refresh no longer blanks every zone's next run and
