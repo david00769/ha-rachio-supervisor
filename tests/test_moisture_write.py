@@ -154,5 +154,28 @@ class OneSetOfRulesTests(unittest.TestCase):
         self.assertEqual(len(garden.writes), 1)
 
 
+class RachioReceivesAFractionTests(unittest.TestCase):
+    def test_a_percentage_is_sent_as_a_fraction_of_one(self) -> None:
+        sent = []
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return b""
+
+        def fake_urlopen(request, timeout=None):
+            sent.append(json.loads(request.data))
+            return _Response()
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            RachioClient("token").set_zone_moisture_percent("zone-1", 24.0)
+        self.assertEqual(sent, [{"id": "zone-1", "percent": 0.24}])
+
+
 if __name__ == "__main__":
     unittest.main()

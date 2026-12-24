@@ -114,9 +114,12 @@ class RachioClient:
         return data if isinstance(data, dict) else {}
 
     def set_zone_moisture_percent(self, zone_id: str, moisture_percent: float) -> None:
-        """Write a moisture percentage into a Rachio zone."""
+        """Write a moisture percentage (0 to 100) into a Rachio zone.
+
+        Rachio takes the value as a fraction of one, so 24 is sent as 0.24.
+        """
         self._http_request_json(
             "PUT",
             ZONE_SET_MOISTURE_URL,
-            {"id": zone_id, "percent": moisture_percent},
+            {"id": zone_id, "percent": round(moisture_percent / 100, 4)},
         )
