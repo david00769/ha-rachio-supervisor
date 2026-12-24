@@ -471,6 +471,7 @@ diagnostics = importlib.import_module("custom_components.rachio_supervisor.diagn
 photo_import = importlib.import_module("custom_components.rachio_supervisor.photo_import")
 repairs = importlib.import_module("custom_components.rachio_supervisor.repairs")
 sensor_module = importlib.import_module("custom_components.rachio_supervisor.sensor")
+from custom_components.rachio_supervisor.catch_up_rules import RainContext
 from custom_components.rachio_supervisor.const import DOMAIN
 from custom_components.rachio_supervisor.coordinator import (
     FlowAlertSnapshot,
@@ -1553,6 +1554,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             summary="Driveway Hedge was skipped with insufficient observed rain.",
             threshold_mm=6.35,
             observed_mm=1.0,
+            predicted_mm=0.0,
         )
 
     def _confirmed_decision(self) -> dict[str, object]:
@@ -1627,6 +1629,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             standby_active=False,
             safe_window_end_hour=8,
             lockouts={},
+            rain=RainContext(source_configured=True, gauge_mm=0.0),
         )
 
         self.assertEqual(decision["status"], "confirmed")
@@ -1642,6 +1645,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             standby_active=False,
             safe_window_end_hour=8,
             lockouts={},
+            rain=RainContext(source_configured=True, gauge_mm=0.0),
         )
         observe_only = evaluate_catch_up_decision(
             current=datetime.fromisoformat("2026-05-10T07:00:00+10:00"),
@@ -1657,6 +1661,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             standby_active=False,
             safe_window_end_hour=8,
             lockouts={},
+            rain=RainContext(source_configured=True, gauge_mm=0.0),
         )
 
         self.assertEqual(opted_in["status"], "confirmed")
@@ -1692,6 +1697,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             "schedules": (self._schedule(),),
             "safe_window_end_hour": 8,
             "lockouts": {},
+            "rain": RainContext(source_configured=True, gauge_mm=0.0),
         }
         cases = (
             ({"controller_available": False, "rain_active": False, "rain_delay_active": False, "standby_active": False}, "controller_unavailable"),

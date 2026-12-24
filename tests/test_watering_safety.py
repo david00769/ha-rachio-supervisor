@@ -58,6 +58,11 @@ class FakeRachioClient:
         return [{"id": "hook", "url": "https://example.invalid/hook",
                  "externalId": WEBHOOK_CONST_ID + "test"}]
 
+    def get_device_forecast(self, _controller_id, units=None):
+        if self.world.forecast is None:
+            raise RachioClientError("forecast unavailable")
+        return self.world.forecast
+
     def list_upcoming_runs(self, _controller_id):
         return list(self.world.upcoming)
 
@@ -109,6 +114,18 @@ class World:
             ),
             all_entities=(),
         )
+
+    forecast = None
+
+    def forecast_for_today(self, mm: float) -> None:
+        midnight = self.now.replace(hour=0, minute=0, second=0, microsecond=0)
+        self.forecast = {
+            "current": {"time": int(midnight.timestamp()) - 86400, "calculatedPrecip": 0},
+            "forecast": [
+                {"time": int(midnight.timestamp()), "calculatedPrecip": mm},
+                {"time": int(midnight.timestamp()) + 86400, "calculatedPrecip": 0},
+            ],
+        }
 
     def skip(self, when: datetime, *, rule="rule-a", event_id="evt-skip-1",
              observed="1.0", predicted="2.0") -> dict[str, object]:
@@ -388,6 +405,69 @@ class LockoutsSurviveRestartTests(WateringCase):
         saved = self.coordinator._store.data["lockouts"]
         self.assertNotIn("rule-a|old", saved)
         self.assertIn("rule-a|recent", saved)
+
+
+class RainSeenAndExpectedTests(WateringCase):
+    """Rain already seen plus rain still expected must stay under the threshold."""
+
+    def start_with(self, *, gauge="1.0", observed="1.0", predicted="2.0") -> None:
+        self.world.states["sensor.gauge"] = gauge
+        self.world.skip(self.world.at(1), observed=observed, predicted=predicted)
+        self.tick()
+
+    def reason(self) -> str:
+        return self.coordinator._latest_catch_up_decision["reason"]
+
+    def test_gauge_plus_predicted_over_the_threshold_does_not_water(self) -> None:
+        self.start_with(gauge="3", observed="1.0", predicted="5.0")  # 3 + 5 > 6.35
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "rain_satisfied")
+
+    def test_observed_plus_predicted_over_the_threshold_does_not_water(self) -> None:
+        self.start_with(gauge="0", observed="4.0", predicted="3.0")
+        self.assertEqual(self.world.starts, [])
+
+    def test_seen_rain_is_the_larger_of_the_skip_and_the_gauge_not_their_sum(self) -> None:
+        self.start_with(gauge="2.0", observed="2.0", predicted="2.0")  # 2 + 2 < 6.35
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_usable_forecast_for_today_replaces_the_predicted_figure(self) -> None:
+        self.world.forecast_for_today(0.5)
+        self.start_with(gauge="1.0", observed="1.0", predicted="9.0")
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_wet_forecast_for_today_blocks_even_with_a_small_prediction(self) -> None:
+        self.world.forecast_for_today(8.0)
+        self.start_with(gauge="1.0", observed="1.0", predicted="0.0")
+        self.assertEqual(self.world.starts, [])
+
+    def test_a_skip_with_no_predicted_figure_and_no_forecast_waits(self) -> None:
+        self.world.states["sensor.gauge"] = "1.0"
+        event = self.world.skip(self.world.at(1))
+        event["summary"] = "Skipped due to rain: observed 1.0 mm, threshold of 6.35 mm"
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "rain_forecast_unknown")
+
+    def test_an_unavailable_gauge_waits(self) -> None:
+        self.start_with(gauge="unavailable")
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "rain_gauge_unavailable")
+
+    def test_inches_are_converted_before_comparing(self) -> None:
+        self.hass.states.get = lambda entity: SimpleNamespace(
+            state="0.3", attributes={"unit_of_measurement": "in"}
+        ) if entity == "sensor.gauge" else None
+        self.world.skip(self.world.at(1), observed="1.0", predicted="1.0")
+        self.tick()  # 0.3 in = 7.6 mm, over the threshold
+        self.assertEqual(self.world.starts, [])
+
+    def test_no_rain_source_configured_waits(self) -> None:
+        self.entry.data["rain_source_mode"] = "none"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "no_rain_source")
 
 
 if __name__ == "__main__":

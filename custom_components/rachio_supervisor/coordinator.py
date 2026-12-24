@@ -62,7 +62,11 @@ from .const import (
 )
 from .catch_up_rules import (
     history_block_reason,
+    RainContext,
+    forecast_today_mm,
+    gauge_mm,
     prune_lockouts,
+    rain_block_reason,
     rule_zone_ids,
     timing_block_reason,
     watering_since_skip,
@@ -230,6 +234,7 @@ class ScheduleSnapshot:
     threshold_mm: float | None
     observed_mm: float | None
     skip_event_id: str | None = None
+    predicted_mm: float | None = None
     not_needed_reason: str = "rain_satisfied"
     moisture_last_updated: str | None = None
     rachio_moisture_value: str | None = None
@@ -445,15 +450,23 @@ def latest_event_by_schedule(
     return result
 
 
-def parse_skip_summary(summary: str) -> tuple[float | None, float | None]:
-    """Parse observed and threshold rain from a skip summary."""
-    observed = threshold = None
+def parse_skip_rain(summary: str) -> tuple[float | None, float | None, float | None]:
+    """Parse observed, predicted and threshold rain from a skip summary."""
+    observed = predicted = threshold = None
     rain_match = RAIN_MM_RE.search(summary)
     if rain_match:
         observed = float(rain_match.group(1))
+        if rain_match.group(2) is not None:
+            predicted = float(rain_match.group(2))
     threshold_match = THRESHOLD_MM_RE.search(summary)
     if threshold_match:
         threshold = float(threshold_match.group(1))
+    return observed, predicted, threshold
+
+
+def parse_skip_summary(summary: str) -> tuple[float | None, float | None]:
+    """Parse observed and threshold rain from a skip summary."""
+    observed, _predicted, threshold = parse_skip_rain(summary)
     return observed, threshold
 
 
@@ -1686,6 +1699,7 @@ def apply_moisture_mapping(
                 policy_mode=schedule.policy_mode,
                 policy_basis=schedule.policy_basis,
                 skip_event_id=schedule.skip_event_id,
+                predicted_mm=schedule.predicted_mm,
                 not_needed_reason=schedule.not_needed_reason,
                 schedule_entity_id=schedule.schedule_entity_id,
                 zone_entity_id=schedule.zone_entity_id,
@@ -2906,6 +2920,7 @@ def evaluate_catch_up_decision(
     safe_window_end_hour: int,
     lockouts: dict[str, dict[str, object]],
     history_since: datetime | None = None,
+    rain: RainContext = RainContext(),
 ) -> dict[str, object]:
     """Evaluate the current site-level catch-up decision."""
     latest_decision: dict[str, object] = {
@@ -2951,6 +2966,25 @@ def evaluate_catch_up_decision(
                         {
                             "status": "deferred",
                             "reason": "rain_satisfied",
+                            "schedule_name": schedule.name,
+                            "zone_label": schedule.zone_entity_id or schedule.name,
+                            "zone_entity_id": schedule.zone_entity_id,
+                            "runtime_minutes": schedule.runtime_minutes,
+                            "summary": summary,
+                            "decision_key": decision_key,
+                            "event_id": None,
+                        }
+                    )
+                elif rain_reason := rain_block_reason(
+                    observed_mm=schedule.observed_mm,
+                    predicted_mm=schedule.predicted_mm,
+                    threshold_mm=schedule.threshold_mm,
+                    rain=rain,
+                ):
+                    concrete_defers.append(
+                        {
+                            "status": "deferred",
+                            "reason": rain_reason,
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -3349,9 +3383,11 @@ def build_rachio_evidence(
         )
         run_event = completed_by_schedule.get(rule_id)
         skip_event = skipped_by_schedule.get(rule_id)
-        observed_mm = threshold_mm = None
+        observed_mm = predicted_mm = threshold_mm = None
         if skip_event:
-            observed_mm, threshold_mm = parse_skip_summary(str(skip_event.get("summary", "")))
+            observed_mm, predicted_mm, threshold_mm = parse_skip_rain(
+                str(skip_event.get("summary", ""))
+            )
         if run_event:
             status = "completed_recently"
             reason = summarize_event(run_event)
@@ -3401,6 +3437,7 @@ def build_rachio_evidence(
                 policy_mode=policy_mode,
                 policy_basis=policy_basis,
                 skip_event_id=str(skip_event.get("id") or skip_event["eventDate"]) if skip_event else None,
+                predicted_mm=predicted_mm,
                 not_needed_reason=not_needed_reason,
                 schedule_entity_id=schedule_entity_id,
                 zone_entity_id=zone_entity_id,
@@ -4321,6 +4358,13 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 safe_window_end_hour=safe_window_end_hour,
                 lockouts=self._lockouts,
                 history_since=self._history_since,
+                rain=RainContext(
+                    source_configured=rain_source_mode != RAIN_SOURCE_MODE_NONE,
+                    gauge_mm=gauge_mm(
+                        rain_resolution.value, rain_resolution.unit, rain_resolution.status
+                    ),
+                    forecast_today_mm=forecast_today_mm(weather_outlook),
+                ),
             )
             decision["decision_at"] = current.isoformat()
             if (

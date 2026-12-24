@@ -7,6 +7,7 @@ started automatically right now? Anything missing, stale or ambiguous says no.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 WATERING_EVENT_TYPES = frozenset({"SCHEDULE_STATUS", "ZONE_STATUS"})
@@ -117,3 +118,70 @@ def prune_lockouts(
         if not old:
             kept[key] = value
     return kept
+
+
+MM_PER_UNIT = {"mm": 1.0, "millimeter": 1.0, "millimeters": 1.0, "in": 25.4, "inch": 25.4, "inches": 25.4}
+
+
+@dataclass(frozen=True, slots=True)
+class RainContext:
+    """What Home Assistant can say about rain right now. The default knows nothing."""
+
+    source_configured: bool = False
+    gauge_mm: float | None = None
+    forecast_today_mm: float | None = None
+
+
+def gauge_mm(value: object, unit: object, status: object) -> float | None:
+    """Return a usable rain gauge total in millimetres, or None."""
+    if status != "ok":
+        return None
+    try:
+        amount = float(str(value))
+    except ValueError:
+        return None
+    factor = MM_PER_UNIT.get(str(unit or "mm").strip().lower())
+    if factor is None or amount < 0:
+        return None
+    return amount * factor
+
+
+def forecast_today_mm(outlook: dict[str, object] | None) -> float | None:
+    """Return today's forecast rain in mm; None when the forecast is unavailable or unusable."""
+    if not isinstance(outlook, dict) or outlook.get("status") != "forecast_available":
+        return None
+    for item in outlook.get("forecast") or []:
+        if isinstance(item, dict) and item.get("label") == "today":
+            value = item.get("precip_mm")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                return float(value)
+    return None
+
+
+def rain_block_reason(
+    *,
+    observed_mm: float | None,
+    predicted_mm: float | None,
+    threshold_mm: float | None,
+    rain: RainContext,
+) -> str | None:
+    """Return why rain (seen or expected) means no automatic start, else None.
+
+    Rain seen is the larger of the skip's figure and the gauge. Rain expected is
+    today's forecast when it is usable, else the prediction written in the skip
+    summary. Missing figures never count as "no rain".
+    """
+    if observed_mm is None or threshold_mm is None:
+        return "rain_unknown"
+    if not rain.source_configured:
+        return "no_rain_source"
+    if rain.gauge_mm is None:
+        return "rain_gauge_unavailable"
+    seen = max(observed_mm, rain.gauge_mm)
+    if rain.forecast_today_mm is not None:
+        total = max(seen, rain.forecast_today_mm)
+    elif predicted_mm is None:
+        return "rain_forecast_unknown"
+    else:
+        total = seen + predicted_mm
+    return "rain_satisfied" if total >= threshold_mm else None
