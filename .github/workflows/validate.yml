@@ -23,8 +23,10 @@ jobs:
         run: |
           python3 -m py_compile $(find custom_components -name '*.py')
       - name: Deterministic logic tests
+        # Every stub-based test module; the real Home Assistant suite runs in its own job.
         run: |
-          python3 -m unittest -v tests.test_supervisor_logic
+          modules=$(ls tests/test_*.py | grep -v homeassistant | sed 's/\.py$//; s#/#.#g')
+          python3 -m unittest -v $modules
       - name: JSON sanity
         run: |
           python3 - <<'PY'
@@ -46,3 +48,13 @@ jobs:
       - name: Lovelace card syntax
         run: |
           node --check custom_components/rachio_supervisor/www/rachio-supervisor-zone-grid-card.js
+
+  real-home-assistant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Tests against real Home Assistant (offline, no Rachio)
+        run: |
+          uv run --no-project --python 3.14 --with-requirements tests/requirements-homeassistant.txt \
+            python -m unittest -v tests.test_reporting_homeassistant
