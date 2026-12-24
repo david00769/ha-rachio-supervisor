@@ -55,7 +55,7 @@ class FakeRachioClient:
         return list(self.world.events)
 
     def list_device_webhooks(self, _controller_id):
-        return [{"id": "hook", "url": "https://example.invalid/hook",
+        return [{"id": "hook", "url": "https://example.invalid/api/webhook/hook-id",
                  "externalId": WEBHOOK_CONST_ID + "test"}]
 
     def get_device_forecast(self, _controller_id, units=None):
@@ -213,7 +213,7 @@ class WateringCase(unittest.TestCase):
 
         linked_entry = SimpleNamespace(
             entry_id="rachio", title="Rachio",
-            state=coordinator_module.ConfigEntryState.LOADED, data={"api_key": "key"},
+            state=coordinator_module.ConfigEntryState.LOADED, data={"api_key": "key", "webhook_id": "hook-id"},
         )
         self.hass = SimpleNamespace(
             states=SimpleNamespace(get=get_state, async_all=lambda *_a: []),

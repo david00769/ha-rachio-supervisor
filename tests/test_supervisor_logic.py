@@ -1808,6 +1808,42 @@ class CatchUpCutoverTests(unittest.TestCase):
             )
 
 
+class WebhookMatchTests(unittest.TestCase):
+    CLOUDHOOK = "https://hooks.nabu.casa/abc123"
+
+    def matches(self, hook, *, webhook_id="mine", cloudhook=CLOUDHOOK) -> bool:
+        return coordinator_module.webhook_matches(hook, webhook_id, cloudhook)
+
+    def test_the_cloudhook_address_matches(self) -> None:
+        self.assertTrue(self.matches({"url": self.CLOUDHOOK}))
+
+    def test_a_local_address_for_this_webhook_id_matches(self) -> None:
+        self.assertTrue(
+            self.matches({"url": "https://ha.example.invalid/api/webhook/mine"}, cloudhook=None)
+        )
+
+    def test_another_webhook_on_the_same_cloud_host_does_not_match(self) -> None:
+        hook = {
+            "url": "https://hooks.nabu.casa/other999",
+            "externalId": "homeassistant.rachio:other",
+        }
+        self.assertFalse(self.matches(hook))
+
+    def test_the_rachio_hook_id_alone_does_not_match(self) -> None:
+        self.assertFalse(
+            self.matches({"id": "mine", "url": "https://ha.example.invalid/api/webhook/yours"})
+        )
+
+    def test_a_longer_webhook_id_does_not_match(self) -> None:
+        self.assertFalse(
+            self.matches({"url": "https://ha.example.invalid/api/webhook/mine-and-more"})
+        )
+
+    def test_nothing_matches_when_nothing_is_expected(self) -> None:
+        hook = {"url": "https://hooks.nabu.casa/abc123", "externalId": "homeassistant.rachio:x"}
+        self.assertFalse(self.matches(hook, webhook_id=None, cloudhook=None))
+
+
 class CadenceParityTests(unittest.TestCase):
     def _coordinator(self) -> RachioSupervisorCoordinator:
         coordinator = object.__new__(RachioSupervisorCoordinator)

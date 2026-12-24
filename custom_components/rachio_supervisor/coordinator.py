@@ -59,7 +59,6 @@ from .const import (
     RAIN_SOURCE_MODE_ENTITY,
     RAIN_SOURCE_MODE_NONE,
     RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
-    WEBHOOK_CONST_ID,
 )
 from .catch_up_rules import (
     history_block_reason,
@@ -739,23 +738,18 @@ def webhook_matches(
     expected_webhook_id: str | None,
     expected_cloudhook_url: str | None,
 ) -> bool:
-    """Return whether a Rachio webhook matches the linked HA webhook surface."""
-    hook_id = str(hook.get("id", ""))
-    hook_url = str(hook.get("url", ""))
-    external_id = str(hook.get("externalId", ""))
-    expected_host = ""
-    if expected_cloudhook_url:
-        expected_host = urllib.parse.urlparse(expected_cloudhook_url).netloc
-    hook_host = urllib.parse.urlparse(hook_url).netloc
+    """Return whether a Rachio webhook is this Home Assistant's own webhook.
 
-    if expected_webhook_id and hook_id == expected_webhook_id:
-        return True
+    Only two things count: the exact cloudhook address, or an address whose
+    path ends in this webhook's id. Another Home Assistant's webhook on the
+    same cloud host does not match.
+    """
+    hook_url = str(hook.get("url", ""))
     if expected_cloudhook_url and hook_url == expected_cloudhook_url:
         return True
-    if external_id.startswith(WEBHOOK_CONST_ID):
-        if expected_host:
-            return expected_host == hook_host
-        return True
+    if expected_webhook_id:
+        path = urllib.parse.urlparse(hook_url).path.rstrip("/")
+        return path.endswith(f"/api/webhook/{expected_webhook_id}")
     return False
 
 
