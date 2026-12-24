@@ -3881,16 +3881,19 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             degraded_since = datetime.fromisoformat(self._degraded_since)
             if current - degraded_since < timedelta(hours=DEGRADED_FAST_WINDOW_HOURS):
                 return current - last_reconcile >= timedelta(minutes=15)
-            return current.minute == 0 and current - last_reconcile >= timedelta(
-                minutes=55
-            )
+            return current - last_reconcile >= timedelta(minutes=55)
         if current.hour < safe_window_end_hour:
             return current - last_reconcile >= timedelta(minutes=10)
-        if current.hour > health_reconcile_hour or (
-            current.hour == health_reconcile_hour
-            and current.minute >= health_reconcile_minute
-        ):
-            return last_reconcile.date() < current.date()
+        health_time = current.replace(
+            hour=health_reconcile_hour,
+            minute=health_reconcile_minute,
+            second=0,
+            microsecond=0,
+        )
+        if current >= health_time:
+            # One refresh per day, even after a restart that came late: the
+            # last reconcile only counts if it was at or after today's time.
+            return last_reconcile < health_time
         return False
 
     async def _async_refresh_upcoming_runs(
@@ -3917,8 +3920,14 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         self._last_reconciliation = None
         self._cached_evidence = None
 
-    def _apply_health_transition(self, health_state: str, current: datetime) -> str:
-        """Update degraded/healthy mode bookkeeping and return effective mode."""
+    def _apply_health_transition(
+        self, health_state: str, current: datetime, *, reconciled: bool = True
+    ) -> str:
+        """Update degraded/healthy mode bookkeeping and return effective mode.
+
+        Only a real reconcile can count towards leaving degraded mode; a check
+        of cached evidence can degrade the mode but never recover it.
+        """
         mode = "degraded" if health_state != "healthy" else "healthy"
         if mode == "degraded":
             if self._mode != "degraded":
@@ -3926,7 +3935,8 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             self._healthy_reconciles = 0
         else:
             if self._mode == "degraded":
-                self._healthy_reconciles += 1
+                if reconciled:
+                    self._healthy_reconciles += 1
                 if self._healthy_reconciles >= 2:
                     self._degraded_since = None
             else:
@@ -4513,7 +4523,9 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 )
                 if webhook_health == "unknown":
                     webhook_health = cached_webhook_health
-                effective_mode = self._apply_health_transition(health, current)
+                effective_mode = self._apply_health_transition(
+                    health, current, reconciled=False
+                )
             controller_name = evidence.controller_name
             controller_id = evidence.controller_id
             last_event_summary = evidence.last_event_summary

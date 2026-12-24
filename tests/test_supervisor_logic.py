@@ -1842,6 +1842,55 @@ class CadenceParityTests(unittest.TestCase):
             coordinator._should_reconcile(datetime.fromisoformat("2026-05-09T12:15:00"))
         )
 
+    def test_hourly_check_fires_on_5_minute_ticks_not_only_on_the_hour(self) -> None:
+        coordinator = self._coordinator()
+        coordinator._mode = "degraded"
+        coordinator._degraded_since = "2026-05-09T06:00:00"
+        coordinator._last_reconciliation = "2026-05-09T10:10:00"
+
+        self.assertFalse(
+            coordinator._should_reconcile(datetime.fromisoformat("2026-05-09T11:00:00"))
+        )
+        self.assertTrue(
+            coordinator._should_reconcile(datetime.fromisoformat("2026-05-09T11:05:00"))
+        )
+
+    def test_restart_after_the_daily_time_still_refreshes_once(self) -> None:
+        coordinator = self._coordinator()
+        # The last reconcile was this morning, before the daily check time.
+        coordinator._last_reconciliation = "2026-05-09T10:00:00"
+
+        self.assertTrue(
+            coordinator._should_reconcile(datetime.fromisoformat("2026-05-09T13:00:00"))
+        )
+        coordinator._last_reconciliation = "2026-05-09T13:00:00"
+        self.assertFalse(
+            coordinator._should_reconcile(datetime.fromisoformat("2026-05-09T14:00:00"))
+        )
+
+    def test_cached_ticks_do_not_count_as_healthy_reconciles(self) -> None:
+        coordinator = self._coordinator()
+        coordinator._mode = "degraded"
+        coordinator._degraded_since = "2026-05-09T07:00:00"
+        moment = datetime.fromisoformat("2026-05-09T12:15:00")
+
+        # One real reconcile, then the cached check on the same and later ticks.
+        coordinator._apply_health_transition("healthy", moment)
+        for minutes in (0, 5, 10):
+            mode = coordinator._apply_health_transition(
+                "healthy", moment + timedelta(minutes=minutes), reconciled=False
+            )
+
+        self.assertEqual(mode, "degraded")
+        self.assertIsNotNone(coordinator._degraded_since)
+
+    def test_a_cached_tick_can_still_degrade(self) -> None:
+        coordinator = self._coordinator()
+        mode = coordinator._apply_health_transition(
+            "degraded", datetime.fromisoformat("2026-05-09T12:15:00"), reconciled=False
+        )
+        self.assertEqual(mode, "degraded")
+
     def test_two_consecutive_healthy_reconciles_exit_degraded_mode(self) -> None:
         coordinator = self._coordinator()
         coordinator._mode = "degraded"
