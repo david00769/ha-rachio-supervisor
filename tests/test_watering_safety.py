@@ -268,6 +268,17 @@ class WateringCase(unittest.TestCase):
         return next(s for s in snapshot.schedule_snapshots if s.rule_id == rule_id)
 
 
+class ScheduleInBothListsTests(WateringCase):
+    """A schedule chosen for both catch-up and missed-run recovery is never started."""
+
+    def test_a_schedule_in_both_lists_stays_non_automatic(self) -> None:
+        self.entry.data["auto_missed_run_schedule_entities"] = list(self.auto_schedules)
+        self.world.skip(self.world.at(1))
+        snapshot = self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertNotEqual(self.schedule(snapshot).catch_up_candidate, "eligible_auto")
+
+
 class SkipIsFreshAndNothingRanSinceTests(WateringCase):
     """A skip may be caught up only while it is the same day, old enough and unanswered."""
 
