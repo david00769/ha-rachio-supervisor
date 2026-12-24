@@ -450,21 +450,41 @@ async def async_setup_entry(
     """Set up scaffold sensors."""
     coordinator: RachioSupervisorCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities = [RachioSupervisorSensor(coordinator, description) for description in DESCRIPTIONS]
-    entities.extend(
-        RachioSupervisorScheduleSensor(coordinator, schedule, suffix, label)
-        for schedule in coordinator.data.schedule_snapshots
-        for suffix, label in (
-            ("status", "Status"),
-            ("reason", "Reason"),
-            ("policy_mode", "Policy"),
-            ("moisture_band", "Moisture"),
-            ("moisture_write_back_ready", "Write-back"),
-            ("recommended_action", "Recommendation"),
-            ("review_state", "Review"),
-            ("catch_up_candidate", "Catch-up candidate"),
-        )
-    )
+    known_rule_ids: set[str] = set()
+
+    def _new_schedule_sensors() -> list[RachioSupervisorScheduleSensor]:
+        found = []
+        for schedule in coordinator.data.schedule_snapshots:
+            if schedule.rule_id in known_rule_ids:
+                continue
+            known_rule_ids.add(schedule.rule_id)
+            found.extend(
+                RachioSupervisorScheduleSensor(coordinator, schedule, suffix, label)
+                for suffix, label in SCHEDULE_SENSORS
+            )
+        return found
+
+    entities.extend(_new_schedule_sensors())
     async_add_entities(entities)
+
+    def _add_late_schedules() -> None:
+        # The first read can fail; schedules found later still get sensors.
+        if late := _new_schedule_sensors():
+            async_add_entities(late)
+
+    entry.async_on_unload(coordinator.async_add_listener(_add_late_schedules))
+
+
+SCHEDULE_SENSORS = (
+    ("status", "Status"),
+    ("reason", "Reason"),
+    ("policy_mode", "Policy"),
+    ("moisture_band", "Moisture"),
+    ("moisture_write_back_ready", "Write-back"),
+    ("recommended_action", "Recommendation"),
+    ("review_state", "Review"),
+    ("catch_up_candidate", "Catch-up candidate"),
+)
 
 
 class RachioSupervisorSensor(RachioSupervisorEntity, SensorEntity):

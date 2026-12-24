@@ -100,5 +100,46 @@ class NoConfigurationValuesTests(unittest.TestCase):
         self.assertEqual(leaked(issue[2]["data"]), [])
 
 
+class LateSchedulesTests(unittest.TestCase):
+    def test_schedules_found_after_a_failed_first_read_get_their_sensors(self) -> None:
+        plain = snapshot()
+        schedule = plain.schedule_snapshots[0]
+        data = SimpleNamespace(value=replace(plain, schedule_snapshots=()))
+        listeners = []
+        added = []
+
+        class _Coordinator:
+            entry = SimpleNamespace(entry_id="entry-1", title="Demo Site")
+
+            @property
+            def data(self):
+                return data.value
+
+            def async_add_listener(self, callback):
+                listeners.append(callback)
+                return lambda: None
+
+        coordinator = _Coordinator()
+        hass = SimpleNamespace(data={base.DOMAIN: {"entry-1": coordinator}})
+        entry = SimpleNamespace(
+            entry_id="entry-1", async_on_unload=lambda unsub: None
+        )
+        asyncio.run(sensor_module.async_setup_entry(hass, entry, added.extend))
+        before = {e._attr_unique_id for e in added if hasattr(e, "_schedule_rule_id")}
+
+        data.value = replace(plain, schedule_snapshots=(schedule,))
+        for callback in listeners:
+            callback()
+        callback_ids = [e._attr_unique_id for e in added if hasattr(e, "_schedule_rule_id")]
+        for callback in listeners:
+            callback()  # a second update must not add them again
+
+        after = [e._attr_unique_id for e in added if hasattr(e, "_schedule_rule_id")]
+        self.assertEqual(before, set())
+        self.assertEqual(len(callback_ids), 8)
+        self.assertEqual(after, callback_ids)
+        self.assertEqual(len(set(after)), len(after))
+
+
 if __name__ == "__main__":
     unittest.main()
