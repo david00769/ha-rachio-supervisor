@@ -62,7 +62,13 @@ class RachioClient:
             ) from exc
         except urllib.error.URLError as exc:
             raise RachioClientError(f"{method} {url} failed: {exc}") from exc
-        return json.loads(payload) if payload else None
+        except OSError as exc:
+            # Timeouts and dropped connections that urllib does not wrap.
+            raise RachioClientError(f"{method} {url} failed: {exc}") from exc
+        try:
+            return json.loads(payload) if payload else None
+        except ValueError as exc:
+            raise RachioClientError(f"{method} {url} returned an unreadable answer") from exc
 
     def get_person_info(self) -> dict[str, Any]:
         return self._http_json(PERSON_INFO_URL)

@@ -177,6 +177,39 @@ class RachioReceivesAFractionTests(unittest.TestCase):
         self.assertEqual(sent, [{"id": "zone-1", "percent": 0.24}])
 
 
+class RachioClientFailureTests(unittest.TestCase):
+    def call_with(self, outcome):
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return outcome if isinstance(outcome, bytes) else b""
+
+        def fake_urlopen(request, timeout=None):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return _Response()
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            return RachioClient("token").get_person_info()
+
+    def test_a_timeout_is_a_client_error(self) -> None:
+        with self.assertRaises(RachioClientError):
+            self.call_with(TimeoutError("timed out"))
+
+    def test_a_dropped_connection_is_a_client_error(self) -> None:
+        with self.assertRaises(RachioClientError):
+            self.call_with(ConnectionResetError("reset"))
+
+    def test_an_answer_that_is_not_json_is_a_client_error(self) -> None:
+        with self.assertRaises(RachioClientError):
+            self.call_with(b"<html>gateway</html>")
+
+
 class WriteServicesTests(unittest.TestCase):
     def registered(self, garden):
         handlers = {}
