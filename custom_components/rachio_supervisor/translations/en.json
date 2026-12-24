@@ -41,6 +41,13 @@
           "moisture_sensor_entity": "Moisture sensor"
         }
       }
+    },
+    "error": {
+      "required": "Required for the selected rain source.",
+      "invalid_station_id": "Enter the Weather Underground station ID, for example KCAEXAMP1."
+    },
+    "abort": {
+      "no_rachio_entries": "No Home Assistant Rachio config entries were found. Install and configure the built-in Rachio integration first."
     }
   },
   "options": {
@@ -83,14 +90,14 @@
           "moisture_sensor_entity": "Moisture sensor"
         }
       }
+    },
+    "error": {
+      "required": "Required for the selected rain source.",
+      "invalid_station_id": "Enter the Weather Underground station ID, for example KCAEXAMP1."
+    },
+    "abort": {
+      "no_rachio_entries": "No Home Assistant Rachio config entries were found. Install and configure the built-in Rachio integration first."
     }
-  },
-  "abort": {
-    "no_rachio_entries": "No Home Assistant Rachio config entries were found. Install and configure the built-in Rachio integration first."
-  },
-  "error": {
-    "required": "Required for the selected rain source.",
-    "invalid_station_id": "Enter the Weather Underground station ID, for example KCAEXAMP1."
   },
   "issues": {
     "webhook_registration": {

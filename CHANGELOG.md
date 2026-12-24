@@ -46,7 +46,9 @@ itself: the default is still observe and recommend only.
 - Per-schedule sensors are created even when the first read of Rachio failed.
 - The README now opens with what the integration does and does not do.
   The `last run event` and `last skip decision` aliases are deprecated.
-- Tests run against real Home Assistant in CI, with pinned tools.
+- The setup and options screens now show their error messages.
+- Tests run against real Home Assistant in CI, with pinned tools, and the
+  package is checked by hassfest and the HACS action.
 
 ## 0.2.14 - 2026-11-22
 
