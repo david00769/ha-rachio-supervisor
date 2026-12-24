@@ -77,6 +77,7 @@ class World:
         self.events: list[dict[str, object]] = []
         self.upcoming: list[dict[str, object]] = []
         self.event_reads = 0
+        self.gauge_reported: datetime | None = None
         self.events_fail_after: int | None = None
         self.controller = {
             "id": "controller-test",
@@ -160,8 +161,10 @@ class World:
 class FakeStore:
     """Stands in for Home Assistant's Store: one JSON blob, shared between coordinators."""
 
-    def __init__(self, data=None, *, load_raises=False, save_raises=False, world=None) -> None:
+    def __init__(self, data=None, *, load_raises=False, save_raises=False,
+                 lose_writes=False, world=None) -> None:
         self.data = data
+        self.lose_writes = lose_writes  # like Home Assistant: a failed write is only logged
         self.load_raises = load_raises
         self.save_raises = save_raises
         self.world = world
@@ -176,6 +179,8 @@ class FakeStore:
     async def async_save(self, data):
         if self.save_raises:
             raise OSError("disk full")
+        if self.lose_writes:
+            return
         self.starts_seen_at_save.append(len(self.world.starts) if self.world else -1)
         self.data = data
         self.saves.append(data)
@@ -201,7 +206,10 @@ class WateringCase(unittest.TestCase):
             if entity_id not in world.states:
                 return None
             attributes = {"unit_of_measurement": "mm"} if entity_id == "sensor.gauge" else {}
-            return SimpleNamespace(state=world.states[entity_id], attributes=attributes)
+            return SimpleNamespace(
+                state=world.states[entity_id], attributes=attributes,
+                last_reported=world.gauge_reported if entity_id == "sensor.gauge" else None,
+            )
 
         linked_entry = SimpleNamespace(
             entry_id="rachio", title="Rachio",
@@ -235,6 +243,7 @@ class WateringCase(unittest.TestCase):
             patch.object(coordinator_module.dt_util, "now", lambda *_a: world.now),
             patch.object(coordinator_module, "RachioClient", lambda _key: FakeRachioClient(world)),
             patch.object(coordinator_module, "discover_linked_entities", lambda *_a: world.linked),
+            patch.object(coordinator_module, "_lockout_store", lambda *_a: self.disk),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -244,6 +253,7 @@ class WateringCase(unittest.TestCase):
         coordinator = RachioSupervisorCoordinator(self.hass, self.entry)
         coordinator.hass = self.hass
         coordinator._store = store
+        self.disk = store  # what a fresh read of the saved file sees
         return coordinator
 
     def tick(self, when: datetime | None = None, *, reconcile: bool = True):
@@ -777,6 +787,72 @@ class UndatedForecastTests(WateringCase):
         self.world.skip(self.world.at(1), observed="1.0", predicted="9.0")
         self.tick()
         self.assertEqual(self.world.starts, [])
+
+
+class OwnStartAndUnclearEventsTests(WateringCase):
+    def test_a_second_skip_record_after_our_own_start_does_not_water_again(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.world.watering(self.world.at(3, 31), kind="ZONE_STATUS", sub="ZONE_COMPLETED", zone="zone-1")
+        self.world.skip(self.world.at(3, 45), event_id="evt-skip-2")
+        self.tick(self.world.at(6, 0))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_failed_start_stays_visible_as_failed(self) -> None:
+        async def failing(domain, name, data=None, **_kwargs):
+            self.world.service_calls.append((domain, name, dict(data or {})))
+            raise RuntimeError("controller offline")
+
+        self.hass.services.async_call = failing
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "start_failed")
+        self.tick(self.world.at(4, 0))
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "start_failed")
+
+    def test_an_unknown_event_subtype_still_counts_as_watering(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.world.watering(self.world.at(2), sub="SCHEDULE_RUNNING", rule="rule-a")
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_events_with_no_ids_keep_the_recommendation_and_block_only_the_start(self) -> None:
+        self.entry.data["observe_first"] = True
+        self.world.skip(self.world.at(1))
+        self.world.watering(self.world.at(2), kind="ZONE_STATUS", sub="ZONE_STARTED")
+        snapshot = self.tick()
+        self.assertNotEqual(self.schedule(snapshot).catch_up_candidate, "not_needed")
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "events_unclear")
+        self.assertEqual(self.world.starts, [])
+
+
+class FirstStartUpTests(WateringCase):
+    def test_the_first_start_up_time_is_saved_before_any_start(self) -> None:
+        store = FakeStore(None, world=self.world)
+        self.coordinator = self.new_coordinator(store)
+        self.tick(self.world.at(0, 30))
+        self.assertIn("history_since", store.data)
+
+    def test_a_restart_before_the_first_ever_start_keeps_the_first_start_up_time(self) -> None:
+        store = FakeStore(None, world=self.world)
+        self.coordinator = self.new_coordinator(store)
+        self.tick(self.world.at(0, 30))
+        self.world.skip(self.world.at(1))
+        self.tick(self.world.at(1, 5))
+        self.coordinator = self.new_coordinator(store)
+        self.tick(self.world.at(3, 30))
+        self.assertEqual(len(self.world.starts), 1)
+
+
+class SavedRecordIsReadBackTests(WateringCase):
+    def test_a_write_that_is_only_logged_and_lost_does_not_start(self) -> None:
+        self.coordinator = self.new_coordinator(
+            FakeStore({"lockouts": {}}, lose_writes=True, world=self.world)
+        )
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "start_not_recorded")
 
 
 if __name__ == "__main__":

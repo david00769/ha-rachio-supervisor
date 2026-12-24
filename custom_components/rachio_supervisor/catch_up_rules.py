@@ -12,7 +12,6 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 WATERING_EVENT_TYPES = frozenset({"SCHEDULE_STATUS", "ZONE_STATUS"})
-WATERING_EVENT_SUFFIXES = ("STARTED", "COMPLETED", "STOPPED")
 MIN_WAIT_AFTER_SKIP = timedelta(minutes=120)
 
 
@@ -27,10 +26,13 @@ def rule_zone_ids(rule: dict[str, object]) -> frozenset[str]:
 
 
 def is_watering_event(event: dict[str, object]) -> bool:
-    """Return whether a Rachio event says water started, finished or was stopped."""
-    return event.get("type") in WATERING_EVENT_TYPES and str(
+    """Return whether a schedule or zone status event is about watering.
+
+    Every such event counts, whatever its subtype, except a skip.
+    """
+    return event.get("type") in WATERING_EVENT_TYPES and "SKIP" not in str(
         event.get("subType", "")
-    ).endswith(WATERING_EVENT_SUFFIXES)
+    ).upper()
 
 
 def watering_since_skip(
@@ -40,30 +42,32 @@ def watering_since_skip(
     rule_id: str,
     own_zone_ids: frozenset[str],
     rule_zone_map: dict[str, frozenset[str]],
-) -> bool:
-    """Return whether anything may have watered this schedule's zones after the skip.
+) -> str | None:
+    """Say whether watering followed the skip: "ran", "unclear" or None.
 
-    Only an event that is clearly about another zone is ignored. A quick run, a
-    manual run or another schedule may carry no usable zone id, and then it counts.
+    "ran": an event names this schedule or one of its zones, or a schedule that
+    shares them or is unknown. "unclear": an event names neither a zone nor a
+    schedule, so it cannot be placed. Events clearly about other zones are ignored.
     """
+    unclear = False
     for event in events:
         if not is_watering_event(event) or int(event["eventDate"]) <= skip_event_ms:
             continue
         schedule_id = event.get("scheduleId")
         zone_id = event.get("zoneId")
         if schedule_id and str(schedule_id) == rule_id:
-            return True
+            return "ran"
         if zone_id:
             if str(zone_id) in own_zone_ids:
-                return True
+                return "ran"
             continue  # a zone event for a zone this schedule does not use
         if schedule_id:
             other_zones = rule_zone_map.get(str(schedule_id))
             if other_zones is None or not other_zones.isdisjoint(own_zone_ids):
-                return True
+                return "ran"
             continue  # another schedule on other zones
-        return True  # no ids at all: cannot be ruled out
-    return False
+        unclear = True  # no ids at all: cannot be ruled out
+    return "unclear" if unclear else None
 
 
 def timing_block_reason(
@@ -114,12 +118,14 @@ def recent_start_block_reason(
     return None
 
 
-def own_start_after_skip(
-    lockouts: dict[str, dict[str, object]], rule_id: str, skip_event_ms: int | None
+def own_start_today(
+    lockouts: dict[str, dict[str, object]], rule_id: str, current: datetime
 ) -> bool:
-    """Return whether we already started this schedule after this skip was written."""
-    if skip_event_ms is None:
-        return False
+    """Return whether we already started this schedule today (controller's day).
+
+    A second skip record for the same schedule on the same day does not earn
+    a second start.
+    """
     for value in lockouts.values():
         if value.get("rule_id") != rule_id or value.get("status") not in STARTED_RECORD_STATUSES:
             continue
@@ -127,8 +133,9 @@ def own_start_after_skip(
             started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
         except ValueError:
             return True
-        if started.timestamp() * 1000 > skip_event_ms:
-            return True
+        if current.tzinfo is not None and started.tzinfo is not None:
+            if started.astimezone(current.tzinfo).date() == current.date():
+                return True
     return False
 
 

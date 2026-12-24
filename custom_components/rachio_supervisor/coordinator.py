@@ -70,7 +70,7 @@ from .catch_up_rules import (
     evidence_block_reason,
     forecast_today_mm,
     gauge_mm,
-    own_start_after_skip,
+    own_start_today,
     prune_lockouts,
     recent_start_block_reason,
     rain_block_reason,
@@ -245,6 +245,7 @@ class ScheduleSnapshot:
     skip_event_ms: int | None = None
     runtime_known: bool = True
     zone_count: int = 1
+    auto_block_reason: str | None = None
     predicted_mm: float | None = None
     not_needed_reason: str = "rain_satisfied"
     moisture_last_updated: str | None = None
@@ -1718,6 +1719,7 @@ def apply_moisture_mapping(
                 zone_count=schedule.zone_count,
                 predicted_mm=schedule.predicted_mm,
                 not_needed_reason=schedule.not_needed_reason,
+                auto_block_reason=schedule.auto_block_reason,
                 schedule_entity_id=schedule.schedule_entity_id,
                 zone_entity_id=schedule.zone_entity_id,
                 controller_zone_id=schedule.controller_zone_id,
@@ -3028,8 +3030,8 @@ def evaluate_catch_up_decision(
                             "event_id": None,
                         }
                     )
-                elif decision_key in lockouts or own_start_after_skip(
-                    lockouts, schedule.rule_id, schedule.skip_event_ms
+                elif decision_key in lockouts or own_start_today(
+                    lockouts, schedule.rule_id, controller_now(current, evidence.time_zone) or current
                 ):
                     concrete_defers.append(
                         {
@@ -3075,7 +3077,8 @@ def evaluate_catch_up_decision(
                     "zone_unresolved" if not schedule.zone_entity_id
                     else "multi_zone_schedule" if schedule.zone_count != 1
                     else "runtime_unknown" if not schedule.runtime_known
-                    else (blocked or {}).get(decision_key)
+                    else schedule.auto_block_reason
+                    or (blocked or {}).get(decision_key)
                 ):
                     concrete_defers.append(
                         {
@@ -3462,16 +3465,28 @@ def build_rachio_evidence(
             reason = "No recent completed or skipped schedule event in the inspection window."
 
         not_needed_reason = "rain_satisfied"
+        auto_block_reason = None
         if skip_event and observed_mm is not None and threshold_mm is not None:
-            if watering_since_skip(
+            since_skip = watering_since_skip(
                 events,
                 skip_event_ms=int(skip_event["eventDate"]),
                 rule_id=rule_id,
                 own_zone_ids=rule_zone_map[rule_id],
                 rule_zone_map=rule_zone_map,
-            ):
+            )
+            if since_skip == "ran":
                 candidate = "not_needed"
                 not_needed_reason = "watered_since_skip"
+            elif since_skip == "unclear" and (
+                controller_available and observed_mm < threshold_mm
+            ):
+                # Keep the recommendation; only the automatic start is held back.
+                auto_block_reason = "events_unclear"
+                candidate = (
+                    "eligible_auto"
+                    if policy_mode == "auto_catch_up_enabled"
+                    else "review_recommended"
+                )
             elif controller_available and observed_mm < threshold_mm:
                 if policy_mode == "auto_catch_up_enabled":
                     candidate = "eligible_auto"
@@ -3506,6 +3521,7 @@ def build_rachio_evidence(
                 zone_count=len(rule_zone_map[rule_id]),
                 predicted_mm=predicted_mm,
                 not_needed_reason=not_needed_reason,
+                auto_block_reason=auto_block_reason,
                 schedule_entity_id=schedule_entity_id,
                 zone_entity_id=zone_entity_id,
                 controller_zone_id=controller_zone_id,
@@ -4004,13 +4020,19 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             )
 
     async def _async_load_lockouts(self, current: datetime) -> None:
-        """Load answered skips once. If they cannot be read, older skips are left alone."""
+        """Load answered skips once. If they cannot be read, older skips are left alone.
+
+        The first start-up time is saved the first time the store is found
+        empty, so a restart before any start does not move it forward.
+        """
         if getattr(self, "_lockouts_loaded", True):
             return
         self._lockouts_loaded = True
         store = getattr(self, "_store", None)
+        missing = False
         try:
             data = await store.async_load() if store is not None else None
+            missing = store is not None and data is None
         except Exception:  # unreadable store: behave as if there is no history
             data = None
         stored = data.get("lockouts") if isinstance(data, dict) else None
@@ -4020,20 +4042,43 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 current,
             )
             self._history_since = None
+            try:
+                since = datetime.fromisoformat(str(data.get("history_since")))
+                self._history_since = since if since.tzinfo is not None else None
+            except ValueError:
+                pass
         else:
             self._history_since = current
+            if missing:
+                await self._async_save_lockouts(current)
 
     async def _async_save_lockouts(self, current: datetime) -> bool:
         """Persist answered skips; False when saving raised, so nothing may start."""
         store = getattr(self, "_store", None)
         if store is None:
             return True
-        self._lockouts = prune_lockouts(self._lockouts, current)
+        kept = prune_lockouts(self._lockouts, current)
+        self._lockouts.clear()  # in place: a running update holds this same dict
+        self._lockouts.update(kept)
+        payload: dict[str, object] = {"lockouts": self._lockouts}
+        if self._history_since is not None:
+            payload["history_since"] = self._history_since.isoformat()
         try:
-            await store.async_save({"lockouts": self._lockouts})
+            await store.async_save(payload)
         except Exception:
             return False
         return True
+
+    async def _async_record_is_saved(self, decision_key: str) -> bool:
+        """Read the file back with a fresh store; Home Assistant only logs a failed write."""
+        if getattr(self, "_store", None) is None:
+            return True
+        try:
+            data = await _lockout_store(self.hass, self.entry.entry_id).async_load()
+        except Exception:
+            return False
+        record = (data.get("lockouts") or {}).get(decision_key) if isinstance(data, dict) else None
+        return isinstance(record, dict) and record.get("status") == "starting"
 
     async def _async_fresh_block_reason(
         self, decision: dict[str, object]
@@ -4063,14 +4108,17 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             )
         except (RachioClientError, ValueError):
             return "fresh_check_unavailable"
-        if watering_since_skip(
+        since_skip = watering_since_skip(
             events,
             skip_event_ms=int(skip_ms),
             rule_id=rule_id,
             own_zone_ids=evidence.rule_zone_ids[rule_id],
             rule_zone_map=evidence.rule_zone_ids,
-        ):
+        )
+        if since_skip == "ran":
             return "watered_since_skip"
+        if since_skip == "unclear":
+            return "events_unclear"
         zone_entity_id = str(decision.get("zone_entity_id") or "")
         zone_switches = tuple(getattr(self, "_zone_switches", ()))
         target = self.hass.states.get(zone_entity_id)
@@ -4124,9 +4172,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         zone_entity_id = decision.get("zone_entity_id")
         if decision_key and decision_key in self._lockouts:
             raise ValueError("The current catch-up decision was already executed.")
-        if own_start_after_skip(
-            self._lockouts, str(decision.get("rule_id") or ""), decision.get("skip_event_ms")
-        ):
+        if own_start_today(self._lockouts, str(decision.get("rule_id") or ""), current):
             raise CatchUpBlocked("duplicate_event_lockout")
         if recent := recent_start_block_reason(self._lockouts, current):
             raise CatchUpBlocked(recent)
@@ -4146,7 +4192,9 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 int(executed.get("runtime_minutes", 0) or 0), MAX_RUNTIME_MINUTES
             ),
         }
-        if not await self._async_save_lockouts(current):
+        if not await self._async_save_lockouts(current) or not await self._async_record_is_saved(
+            decision_key
+        ):
             del self._lockouts[decision_key]
             raise CatchUpBlocked(
                 "start_not_recorded", "The catch-up start was not recorded, so it was not run."
