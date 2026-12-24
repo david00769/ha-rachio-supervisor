@@ -514,7 +514,6 @@ class RachioSupervisorSensor(RachioSupervisorEntity, SensorEntity):
                 "rain_delay_state": data.rain_delay_state,
                 "standby_state": data.standby_state,
                 "controller_name": data.controller_name,
-                "controller_id": data.controller_id,
                 "webhook_count": data.webhook_count,
                 "notes": list(data.notes),
             }
@@ -522,8 +521,7 @@ class RachioSupervisorSensor(RachioSupervisorEntity, SensorEntity):
             return {
                 "plain_english": "Whether the Home Assistant-managed Rachio webhook registration still looks valid and current.",
                 "webhook_count": data.webhook_count,
-                "webhook_url": data.webhook_url,
-                "webhook_external_id": data.webhook_external_id,
+                "webhook_matches_expected": data.webhook_health == "registered",
                 "linked_entry_state": data.linked_entry_state,
                 "supervisor_reason": data.supervisor_reason,
                 "runtime_integrity": data.runtime_integrity,
@@ -541,8 +539,6 @@ class RachioSupervisorSensor(RachioSupervisorEntity, SensorEntity):
                 "window": data.rain_actuals_window,
                 "confidence": data.rain_actuals_confidence,
                 "source_mode": data.rain_source_mode,
-                "source_label": data.rain_source_label,
-                "source_entity": data.rain_actuals_entity,
                 "source_observed_at": data.rain_source_observed_at,
                 "candidate_sources": list(data.rain_source_candidates),
                 "rachio_weather_probe": data.rachio_weather_probe,

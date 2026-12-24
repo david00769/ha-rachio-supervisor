@@ -230,6 +230,22 @@ def _install_homeassistant_stubs() -> None:
     repairs_component.RepairsFlowResult = dict
     sys.modules["homeassistant.components.repairs"] = repairs_component
 
+    diagnostics_component = types.ModuleType("homeassistant.components.diagnostics")
+
+    def async_redact_data(data, to_redact):
+        """Same behaviour as Home Assistant's helper: replace by key, recurse."""
+        if isinstance(data, dict):
+            return {
+                key: "**REDACTED**" if key in to_redact else async_redact_data(value, to_redact)
+                for key, value in data.items()
+            }
+        if isinstance(data, (list, tuple)):
+            return [async_redact_data(item, to_redact) for item in data]
+        return data
+
+    diagnostics_component.async_redact_data = async_redact_data
+    sys.modules["homeassistant.components.diagnostics"] = diagnostics_component
+
     selector = types.ModuleType("homeassistant.helpers.selector")
 
     class _SelectorConfig:

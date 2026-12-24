@@ -74,8 +74,6 @@ def _description_placeholders(
         "linked_entry_title": data.linked_entry_title,
         "webhook_health": data.webhook_health,
         "webhook_count": str(data.webhook_count),
-        "webhook_url": data.webhook_url or "none",
-        "webhook_external_id": data.webhook_external_id or "none",
     }
 
 

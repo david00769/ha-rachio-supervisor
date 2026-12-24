@@ -3748,13 +3748,6 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         except (ImportError, AttributeError):
             return
 
-        expected_host = (
-            urllib.parse.urlparse(str(expected_cloudhook_url)).netloc
-            if expected_cloudhook_url
-            else "unknown"
-        )
-        observed_url = evidence.webhook_url or "none"
-        observed_external_id = evidence.webhook_external_id or "none"
         issue_key = webhook_repair_issue_id(self.entry.entry_id)
         ir.async_create_issue(
             self.hass,
@@ -3780,10 +3773,6 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 "linked_entry_title": linked_entry.title if linked_entry else "missing",
                 "webhook_health": evidence.webhook_health,
                 "webhook_count": str(evidence.webhook_count),
-                "expected_webhook_id": str(expected_webhook_id or "unknown"),
-                "expected_cloudhook_host": expected_host,
-                "observed_webhook_url": observed_url,
-                "observed_webhook_external_id": observed_external_id,
             },
         )
 

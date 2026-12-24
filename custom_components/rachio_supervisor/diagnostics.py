@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -11,13 +12,26 @@ from .const import CONF_WEATHER_UNDERGROUND_API_KEY, DOMAIN, VERSION
 
 REDACTED = "**REDACTED**"
 
+# Values that identify the household's setup. They are removed from the export
+# wherever they appear, in the configuration or in the snapshot.
+TO_REDACT = {
+    CONF_WEATHER_UNDERGROUND_API_KEY,
+    "weather_underground_station_id",
+    "cloudhook_url",
+    "webhook_id",
+    "rachio_config_entry_id",
+    "rain_actuals_entity",
+    "rain_source_label",
+    "source_entity",
+    "controller_id",
+    "webhook_url",
+    "webhook_external_id",
+}
+
 
 def _redact_config(data: dict) -> dict:
     """Return config data safe for diagnostics export."""
-    redacted = dict(data or {})
-    if redacted.get(CONF_WEATHER_UNDERGROUND_API_KEY):
-        redacted[CONF_WEATHER_UNDERGROUND_API_KEY] = REDACTED
-    return redacted
+    return async_redact_data(dict(data or {}), TO_REDACT)
 
 
 async def async_get_config_entry_diagnostics(
@@ -32,7 +46,7 @@ async def async_get_config_entry_diagnostics(
         "title": entry.title,
         "entry_data": _redact_config(entry.data),
         "entry_options": _redact_config(entry.options),
-        "snapshot": asdict(coordinator.data),
+        "snapshot": async_redact_data(asdict(coordinator.data), TO_REDACT),
         "notes": [
             "This diagnostics payload reflects the current public runtime milestone.",
             "It links to an existing Home Assistant Rachio entry and publishes site-level evidence plus supervision state.",
