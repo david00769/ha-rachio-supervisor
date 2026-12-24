@@ -185,6 +185,7 @@ class RainContext:
     forecast_today_mm: float | None = None
     forecast_undated: bool = False
     gauge_age: timedelta | None = None
+    gauge_age_required: bool = False
 
 
 def gauge_mm(value: object, unit: object, status: object) -> float | None:
@@ -234,7 +235,10 @@ def rain_block_reason(
         return "no_rain_source"
     if rain.gauge_mm is None:
         return "rain_gauge_unavailable"
-    if rain.gauge_age is not None and not timedelta(0) <= rain.gauge_age <= MAX_GAUGE_AGE:
+    if rain.gauge_age is None:
+        if rain.gauge_age_required:
+            return "rain_gauge_stale"  # a source that must date its reading gave no time
+    elif not timedelta(0) <= rain.gauge_age <= MAX_GAUGE_AGE:
         return "rain_gauge_stale"
     seen = max(observed_mm, rain.gauge_mm)
     if rain.forecast_undated:

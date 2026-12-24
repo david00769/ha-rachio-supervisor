@@ -182,6 +182,7 @@ class RainActualsResolution:
     source_type: str = "home_assistant_entity"
     source_id: str | None = None
     observed_at: str | None = None
+    observed_at_utc: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1275,6 +1276,24 @@ def _weather_underground_http_error_reason(exc: urllib.error.HTTPError) -> str:
     return reason
 
 
+def _weather_underground_observed_utc(observation: object) -> datetime | None:
+    """When the station took its reading, as a UTC time; None when it gives none."""
+    if not isinstance(observation, dict):
+        return None
+    epoch = observation.get("epoch")
+    if isinstance(epoch, (int, float)) and not isinstance(epoch, bool) and epoch > 0:
+        try:
+            return datetime.fromtimestamp(epoch, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(observation.get("obsTimeUtc") or "").strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def resolve_weather_underground_pws_actuals(
     station_id: object,
     api_key: object,
@@ -1354,7 +1373,7 @@ def resolve_weather_underground_pws_actuals(
             unit="mm",
             status="provider_error",
             missing_input="rain_actuals_weather_station_unavailable",
-            reason=f"Weather Underground station fetch failed: {exc}",
+            reason=f"Weather Underground station fetch failed: {type(exc).__name__}",
             window="unknown",
             confidence="none",
             source_type=RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
@@ -1366,30 +1385,33 @@ def resolve_weather_underground_pws_actuals(
     metric = observation.get("metric") if isinstance(observation, dict) else None
     precip_total = _coerce_float((metric or {}).get("precipTotal"))
     observed_at = str(observation.get("obsTimeLocal") or observation.get("obsTimeUtc") or "")
+    observed_at_utc = _weather_underground_observed_utc(observation)
     if precip_total is None:
         return RainActualsResolution(
             value="not_reported",
             unit="mm",
             status="precip_total_missing",
             missing_input="rain_actuals_weather_station_precip_total_missing",
-            reason=f"Weather Underground station {station} did not report precipTotal.",
+            reason="Weather Underground station did not report precipTotal.",
             window="today",
             confidence="none",
             source_type=RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
             source_id=source_id,
             observed_at=observed_at or None,
+            observed_at_utc=observed_at_utc,
         )
     return RainActualsResolution(
         value=f"{precip_total:g}",
         unit="mm",
         status="ok",
         missing_input=None,
-        reason=f"Observed rainfall total resolved from Weather Underground station {station}.",
+        reason="Observed rainfall total resolved from Weather Underground.",
         window="today",
         confidence="medium",
         source_type=RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
         source_id=source_id,
         observed_at=observed_at or None,
+        observed_at_utc=observed_at_utc,
     )
 
 
@@ -4034,8 +4056,16 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 rule_id=schedule.rule_id,
             )
 
-    def _gauge_age(self, mode: str, entity_id: str, current: datetime) -> timedelta | None:
-        """How long ago the rain gauge entity last reported; None when it gives no time."""
+    def _gauge_age(
+        self,
+        mode: str,
+        entity_id: str,
+        current: datetime,
+        observed_at_utc: datetime | None = None,
+    ) -> timedelta | None:
+        """How long ago the rain source last reported; None when it gives no time."""
+        if mode == RAIN_SOURCE_MODE_WEATHER_UNDERGROUND:
+            return None if observed_at_utc is None else current - observed_at_utc
         if mode != RAIN_SOURCE_MODE_ENTITY or not entity_id:
             return None
         state = self.hass.states.get(entity_id)
@@ -4627,7 +4657,13 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                         rain_resolution.value, rain_resolution.unit, rain_resolution.status
                     ),
                     forecast_today_mm=forecast_today_mm(weather_outlook),
-                    gauge_age=self._gauge_age(rain_source_mode, rain_actuals_entity, current),
+                    gauge_age=self._gauge_age(
+                        rain_source_mode,
+                        rain_actuals_entity,
+                        current,
+                        rain_resolution.observed_at_utc,
+                    ),
+                    gauge_age_required=rain_source_mode == RAIN_SOURCE_MODE_WEATHER_UNDERGROUND,
                     forecast_undated=(
                         isinstance(weather_outlook, dict)
                         and weather_outlook.get("status") == "forecast_available"
@@ -4863,7 +4899,9 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             upcoming_runs_status=evidence.upcoming_runs_status if evidence else "unavailable",
         )
         rain_source_label = (
-            rain_resolution.source_id
+            "Weather Underground"
+            if rain_source_mode == RAIN_SOURCE_MODE_WEATHER_UNDERGROUND
+            else rain_resolution.source_id
             or rain_actuals_entity
             or ("unconfigured" if rain_source_mode == RAIN_SOURCE_MODE_NONE else rain_source_mode)
         )

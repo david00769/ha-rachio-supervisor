@@ -56,19 +56,20 @@ class RachioClient:
             with urllib.request.urlopen(request, timeout=30) as response:
                 payload = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RachioClientError(
-                f"{method} {url} failed: {exc.code} {detail[:300]}"
-            ) from exc
+            raise RachioClientError(f"{method} request failed: HTTP {exc.code}") from exc
         except urllib.error.URLError as exc:
-            raise RachioClientError(f"{method} {url} failed: {exc}") from exc
+            raise RachioClientError(
+                f"{method} request failed: {type(exc).__name__}"
+            ) from exc
         except OSError as exc:
             # Timeouts and dropped connections that urllib does not wrap.
-            raise RachioClientError(f"{method} {url} failed: {exc}") from exc
+            raise RachioClientError(
+                f"{method} request failed: {type(exc).__name__}"
+            ) from exc
         try:
             return json.loads(payload) if payload else None
         except ValueError as exc:
-            raise RachioClientError(f"{method} {url} returned an unreadable answer") from exc
+            raise RachioClientError(f"{method} request returned an unreadable answer") from exc
 
     def get_person_info(self) -> dict[str, Any]:
         return self._http_json(PERSON_INFO_URL)
