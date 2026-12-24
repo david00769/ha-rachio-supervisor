@@ -113,8 +113,7 @@
           }
         }
       },
-      "title": "Rachio webhook registration is {webhook_health} for {site_name}",
-      "description": "Rachio Supervisor refreshed live Rachio evidence for `{site_name}` and did not find a matching Home Assistant-managed Rachio webhook. Linked entry: `{linked_entry_title}`. Rachio webhook count: `{webhook_count}`."
+      "title": "Rachio webhook registration is {webhook_health} for {site_name}"
     }
   },
   "entity": {
