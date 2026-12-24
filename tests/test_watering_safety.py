@@ -920,6 +920,40 @@ class EachOutcomeIsNotifiedTests(WateringCase):
         self.assertIn("start_not_recorded", messages[-1])
 
 
+class UnreadableStartRecordTests(WateringCase):
+    """A start record with a wrong date holds starts back for a while, not for ever."""
+
+    def seed(self, started_at: str) -> None:
+        record = {
+            "status": "executed",
+            "rule_id": "rule-b",
+            "started_at": started_at,
+            "decision_at": started_at,
+            "runtime_minutes": 10,
+        }
+        self.coordinator = self.new_coordinator(
+            FakeStore({"lockouts": {"old-skip|evt": record}}, world=self.world)
+        )
+
+    def blocked_then_free(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(
+            self.coordinator._latest_catch_up_decision["reason"], "start_record_unreadable"
+        )
+        self.tick(self.world.at(3, 50))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_start_dated_in_the_future_lapses(self) -> None:
+        self.seed((self.world.now + timedelta(days=400)).isoformat())
+        self.blocked_then_free()
+
+    def test_a_start_with_an_unreadable_date_lapses(self) -> None:
+        self.seed("not a date")
+        self.blocked_then_free()
+
+
 class RainGaugeAgeTests(WateringCase):
     def test_a_gauge_that_has_not_reported_for_hours_blocks_the_start(self) -> None:
         self.world.gauge_reported = self.world.now - timedelta(hours=10)

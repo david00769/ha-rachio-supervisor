@@ -94,6 +94,34 @@ START_GUARD_MARGIN = timedelta(minutes=2)
 STARTED_RECORD_STATUSES = frozenset({"starting", "executed", "failed"})
 
 
+def date_unreadable_start_records(
+    lockouts: dict[str, dict[str, object]], current: datetime
+) -> None:
+    """Give a start record with a wrong date a date it can lapse from.
+
+    A date that cannot be read, or one that lies ahead of the clock (the clock
+    jumped), would hold every start back for ever. The record is dated now and
+    marked, so it holds starts only for its runtime plus the margin.
+    """
+    for value in lockouts.values():
+        if value.get("status") not in STARTED_RECORD_STATUSES:
+            continue
+        try:
+            started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
+            usable = started.tzinfo is not None and started <= current + START_GUARD_MARGIN
+        except (ValueError, TypeError):
+            usable = False
+        if usable:
+            continue
+        try:
+            minutes = int(value.get("runtime_minutes", MAX_RUNTIME_MINUTES))
+        except (ValueError, TypeError):
+            minutes = MAX_RUNTIME_MINUTES
+        value["started_at"] = current.isoformat()
+        value["runtime_minutes"] = max(0, min(minutes, MAX_RUNTIME_MINUTES))
+        value["date_unreadable"] = True
+
+
 def recent_start_block_reason(
     lockouts: dict[str, dict[str, object]], current: datetime
 ) -> str | None:
@@ -101,21 +129,19 @@ def recent_start_block_reason(
 
     Any start we made, a failed one included (its answer may have been lost),
     holds back every other start until its runtime plus a margin has passed.
-    A record whose time cannot be read holds everything back.
     """
+    date_unreadable_start_records(lockouts, current)
+    reason = None
     for value in lockouts.values():
         if value.get("status") not in STARTED_RECORD_STATUSES:
             continue
-        try:
-            started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
-            minutes = int(value.get("runtime_minutes", MAX_RUNTIME_MINUTES))
-        except (ValueError, TypeError):
-            return "recent_start"
-        if started.tzinfo is None or current.tzinfo is None:
-            return "recent_start"
+        started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
+        minutes = int(value.get("runtime_minutes", MAX_RUNTIME_MINUTES))
         if current < started + timedelta(minutes=minutes) + START_GUARD_MARGIN:
-            return "recent_start"
-    return None
+            if not value.get("date_unreadable"):
+                return "recent_start"
+            reason = "start_record_unreadable"
+    return reason
 
 
 def own_start_today(
