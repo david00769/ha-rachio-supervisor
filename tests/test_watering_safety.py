@@ -799,6 +799,23 @@ class UndatedForecastTests(WateringCase):
         self.tick()
         self.assertEqual(self.world.starts, [])
 
+    def test_an_undated_forecast_holds_the_start_even_when_the_skip_predicted_little(self) -> None:
+        self.world.forecast = {
+            "current": {"calculatedPrecip": 0},
+            "forecast": [{"calculatedPrecip": 12}, {"calculatedPrecip": 0.0}],
+        }
+        self.world.skip(self.world.at(1), observed="1.0", predicted="1.0")
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(
+            self.coordinator._latest_catch_up_decision["reason"], "rain_forecast_undated"
+        )
+
+    def test_without_any_forecast_a_small_prediction_still_starts(self) -> None:
+        self.world.skip(self.world.at(1), observed="1.0", predicted="1.0")
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+
 
 class OwnStartAndUnclearEventsTests(WateringCase):
     def test_a_second_skip_record_after_our_own_start_does_not_water_again(self) -> None:
