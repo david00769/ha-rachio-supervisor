@@ -3688,7 +3688,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         self._last_success_at: str | None = None
         self._supervisor_reason = "Awaiting first reconcile."
         self._last_health_notification: str | None = None
-        self._last_notified_decision_key: str | None = None
+        self._last_notified_decision_key: tuple[str, str, str] | None = None
         self._notified_auto_cleared_flow_alert_ids: set[str] = set()
         self._lockouts: dict[str, dict[str, object]] = {}
         self._store = _lockout_store(hass, entry.entry_id)
@@ -4658,8 +4658,17 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                         err, "reason", "start_blocked"
                     )
             self._latest_catch_up_decision = decision
-            if notifications_enabled and decision["status"] in {"executed", "deferred"}:
-                decision_key = str(decision["decision_key"])
+            if (
+                notifications_enabled
+                and decision["status"] in {"executed", "deferred"}
+                # Already started: the next tick must not replace the "executed" notice.
+                and decision.get("reason") != "duplicate_event_lockout"
+            ):
+                decision_key = (
+                    str(decision["decision_key"]),
+                    str(decision["status"]),
+                    str(decision.get("reason")),
+                )
                 if self._last_notified_decision_key != decision_key:
                     schedule_name = decision.get("schedule_name") or "Irrigation zone"
                     if decision["status"] == "executed":

@@ -866,6 +866,60 @@ class SavedRecordIsReadBackTests(WateringCase):
         self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "start_not_recorded")
 
 
+class EachOutcomeIsNotifiedTests(WateringCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.entry.data["enable_persistent_notifications"] = True
+
+    def notices(self) -> list[str]:
+        return [
+            data["message"]
+            for domain, name, data in self.world.service_calls
+            if (domain, name) == ("persistent_notification", "create")
+        ]
+
+    def test_a_start_after_waiting_is_notified(self) -> None:
+        self.world.skip(self.world.at(2))
+        self.tick()
+        self.assertEqual(len(self.notices()), 1)
+        self.tick(self.world.at(4, 1))
+        self.assertEqual(len(self.world.starts), 1)
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn("executed", self.notices()[-1])
+        self.tick(self.world.at(4, 6))
+        self.assertEqual(len(self.notices()), 2)
+
+    def test_a_failed_start_after_waiting_is_notified_once(self) -> None:
+        real = self.hass.services.async_call
+
+        async def failing(domain, name, data=None, **kwargs):
+            if (domain, name) == ("rachio", "start_watering"):
+                self.world.service_calls.append((domain, name, dict(data or {})))
+                raise RuntimeError("controller offline")
+            return await real(domain, name, data, **kwargs)
+
+        self.hass.services.async_call = failing
+        self.world.skip(self.world.at(2))
+        self.tick()
+        self.tick(self.world.at(4, 1))
+        self.tick(self.world.at(4, 6))
+        messages = self.notices()
+        self.assertEqual(len(messages), 2)
+        self.assertIn("start_failed", messages[-1])
+
+    def test_a_start_that_could_not_be_saved_after_waiting_is_notified_once(self) -> None:
+        self.coordinator = self.new_coordinator(
+            FakeStore({"lockouts": {}}, lose_writes=True, world=self.world)
+        )
+        self.world.skip(self.world.at(2))
+        self.tick()
+        self.tick(self.world.at(4, 1))
+        self.tick(self.world.at(4, 6))
+        messages = self.notices()
+        self.assertEqual(len(messages), 2)
+        self.assertIn("start_not_recorded", messages[-1])
+
+
 class RainGaugeAgeTests(WateringCase):
     def test_a_gauge_that_has_not_reported_for_hours_blocks_the_start(self) -> None:
         self.world.gauge_reported = self.world.now - timedelta(hours=10)
