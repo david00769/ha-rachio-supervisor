@@ -2929,6 +2929,33 @@ def in_safe_window(current: datetime, safe_window_end_hour: int) -> bool:
     return current.hour < safe_window_end_hour
 
 
+def moisture_write_block_reason(
+    schedule: ScheduleSnapshot, *, automatic: bool = False
+) -> str | None:
+    """Return why this schedule's moisture value may not be written into Rachio.
+
+    One set of rules for the manual, bulk and automatic writes. Automatic
+    writes also need fresh (not merely recent) evidence.
+    """
+    if not schedule.controller_zone_id:
+        return "zone_unresolved"
+    value = schedule.write_value or schedule.moisture_value
+    if value is None:
+        return "missing_moisture_value"
+    allowed = {"fresh"} if automatic else {"fresh", "recent"}
+    if schedule.moisture_freshness not in allowed:
+        return f"{schedule.moisture_freshness}_moisture_evidence"
+    if "missing_sensor" in schedule.moisture_quality_flags:
+        return "missing_moisture_sensor"
+    if "boundary_value_needs_calibration" in schedule.moisture_quality_flags:
+        return "moisture_needs_calibration"
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return "non_numeric_moisture_value"
+    return None
+
+
 def evaluate_catch_up_decision(
     *,
     current: datetime,
@@ -3962,30 +3989,25 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             if (
                 not schedule.auto_moisture_write_enabled
                 or schedule.auto_moisture_write_status != "eligible"
-                or schedule.controller_zone_id is None
                 or schedule.write_value is None
-                or schedule.moisture_freshness != "fresh"
-                or "boundary_value_needs_calibration" in schedule.moisture_quality_flags
             ):
                 continue
-            try:
-                moisture_percent = max(0.0, min(100.0, float(schedule.write_value)))
-            except (TypeError, ValueError):
-                self.record_moisture_write(
-                    status="auto_rejected_non_numeric_moisture_value",
-                    schedule_name=schedule.name,
-                    moisture_value=schedule.write_value,
-                    rule_id=schedule.rule_id,
-                )
+            if reason := moisture_write_block_reason(schedule, automatic=True):
+                if reason == "non_numeric_moisture_value":
+                    self.record_moisture_write(
+                        status=f"auto_rejected_{reason}",
+                        schedule_name=schedule.name,
+                        moisture_value=schedule.write_value,
+                        rule_id=schedule.rule_id,
+                    )
                 continue
+            moisture_percent = max(0.0, min(100.0, float(schedule.write_value)))
 
             lockout = self._auto_moisture_write_lockouts.get(schedule.rule_id)
             if lockout:
                 last_at = datetime.fromisoformat(str(lockout["at"]))
                 cooldown = timedelta(hours=AUTO_MOISTURE_WRITE_COOLDOWN_HOURS)
-                if str(lockout.get("value")) == f"{moisture_percent:g}" and (
-                    current - last_at < cooldown
-                ):
+                if current - last_at < cooldown:
                     self.record_moisture_write(
                         status="auto_skipped_cooldown",
                         schedule_name=schedule.name,

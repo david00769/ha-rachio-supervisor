@@ -26,7 +26,11 @@ from .const import (
     SERVICE_WRITE_RECOMMENDED_MOISTURE_NOW,
     SERVICE_WRITE_MOISTURE_NOW,
 )
-from .coordinator import RachioSupervisorCoordinator, ScheduleSnapshot
+from .coordinator import (
+    RachioSupervisorCoordinator,
+    ScheduleSnapshot,
+    moisture_write_block_reason,
+)
 from .rachio_api import RachioClient
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CALENDAR]
@@ -224,6 +228,15 @@ def _matching_coordinators(
     return matched
 
 
+MOISTURE_BLOCK_MESSAGES = {
+    "zone_unresolved": "The selected schedule does not resolve to a Rachio zone.",
+    "missing_moisture_value": "The selected schedule does not have a usable mapped moisture value.",
+    "missing_moisture_sensor": "The mapped moisture sensor is missing.",
+    "moisture_needs_calibration": "The moisture value sits at a limit and needs calibration first.",
+    "non_numeric_moisture_value": "The selected schedule does not have a numeric mapped moisture value.",
+}
+
+
 async def _async_write_schedule_moisture_value(
     hass: HomeAssistant,
     coordinator: RachioSupervisorCoordinator,
@@ -244,54 +257,19 @@ async def _async_write_schedule_moisture_value(
         raise HomeAssistantError(
             "Moisture write-back is not enabled for this Rachio Supervisor entry."
         )
-    if not schedule.controller_zone_id:
+    if reason := moisture_write_block_reason(schedule):
         coordinator.record_moisture_write(
-            status="rejected_zone_unresolved",
-            schedule_name=schedule.name,
-            moisture_value=write_value,
-            rule_id=schedule.rule_id,
-        )
-        raise HomeAssistantError("The selected schedule does not resolve to a Rachio zone.")
-    if write_value is None:
-        coordinator.record_moisture_write(
-            status="rejected_missing_moisture_value",
+            status=f"rejected_{reason}",
             schedule_name=schedule.name,
             moisture_value=write_value,
             rule_id=schedule.rule_id,
         )
         raise HomeAssistantError(
-            "The selected schedule does not have a usable mapped moisture value."
+            MOISTURE_BLOCK_MESSAGES.get(
+                reason, "The selected schedule does not have fresh or recent moisture evidence."
+            )
         )
-    if schedule.moisture_freshness not in {"fresh", "recent"}:
-        coordinator.record_moisture_write(
-            status=f"rejected_{schedule.moisture_freshness}_moisture_evidence",
-            schedule_name=schedule.name,
-            moisture_value=write_value,
-            rule_id=schedule.rule_id,
-        )
-        raise HomeAssistantError(
-            "The selected schedule does not have fresh or recent moisture evidence."
-        )
-    if "missing_sensor" in schedule.moisture_quality_flags:
-        coordinator.record_moisture_write(
-            status="rejected_missing_moisture_sensor",
-            schedule_name=schedule.name,
-            moisture_value=write_value,
-            rule_id=schedule.rule_id,
-        )
-        raise HomeAssistantError("The mapped moisture sensor is missing.")
-    try:
-        moisture_percent = float(write_value)
-    except (TypeError, ValueError) as exc:
-        coordinator.record_moisture_write(
-            status="rejected_non_numeric_moisture_value",
-            schedule_name=schedule.name,
-            moisture_value=write_value,
-            rule_id=schedule.rule_id,
-        )
-        raise HomeAssistantError(
-            "The selected schedule does not have a numeric mapped moisture value."
-        ) from exc
+    moisture_percent = float(write_value)
 
     linked_entry = hass.config_entries.async_get_entry(coordinator.data.rachio_config_entry_id)
     if linked_entry is None:
@@ -380,9 +358,7 @@ async def _async_handle_write_recommended_moisture_now(
             for schedule in coordinator.data.schedule_snapshots
             if schedule.recommended_action == "write_moisture_now"
             and schedule.moisture_write_back_ready == "ready"
-            and (schedule.write_value or schedule.moisture_value) is not None
-            and schedule.moisture_freshness in {"fresh", "recent"}
-            and "boundary_value_needs_calibration" not in schedule.moisture_quality_flags
+            and moisture_write_block_reason(schedule) is None
         ]
         for schedule in eligible:
             await _async_write_schedule_moisture_value(
