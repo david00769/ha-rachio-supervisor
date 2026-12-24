@@ -471,7 +471,7 @@ diagnostics = importlib.import_module("custom_components.rachio_supervisor.diagn
 photo_import = importlib.import_module("custom_components.rachio_supervisor.photo_import")
 repairs = importlib.import_module("custom_components.rachio_supervisor.repairs")
 sensor_module = importlib.import_module("custom_components.rachio_supervisor.sensor")
-from custom_components.rachio_supervisor.catch_up_rules import RainContext
+from custom_components.rachio_supervisor.catch_up_rules import EvidenceContext, RainContext
 from custom_components.rachio_supervisor.const import DOMAIN
 from custom_components.rachio_supervisor.coordinator import (
     FlowAlertSnapshot,
@@ -1521,6 +1521,11 @@ class QuickRunServiceTests(unittest.TestCase):
         self.assertEqual(calls[0][2]["duration"], 60)
 
 
+_TRUSTED = EvidenceContext(
+    age=timedelta(minutes=1), health="healthy", signals=("off", "off", "off")
+)
+
+
 class CatchUpCutoverTests(unittest.TestCase):
     def _schedule(
         self,
@@ -1580,6 +1585,11 @@ class CatchUpCutoverTests(unittest.TestCase):
             services=SimpleNamespace(async_call=_service_call)
         )
         coordinator._lockouts = {}
+
+        async def _no_block(_decision):
+            return None
+
+        coordinator._async_fresh_block_reason = _no_block  # the re-read is tested elsewhere
         coordinator._latest_catch_up_decision = {
             "status": "not_needed",
             "reason": "monitoring",
@@ -1630,6 +1640,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             safe_window_end_hour=8,
             lockouts={},
             rain=RainContext(source_configured=True, gauge_mm=0.0),
+            evidence=_TRUSTED,
         )
 
         self.assertEqual(decision["status"], "confirmed")
@@ -1646,6 +1657,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             safe_window_end_hour=8,
             lockouts={},
             rain=RainContext(source_configured=True, gauge_mm=0.0),
+            evidence=_TRUSTED,
         )
         observe_only = evaluate_catch_up_decision(
             current=datetime.fromisoformat("2026-05-10T07:00:00+10:00"),
@@ -1662,6 +1674,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             safe_window_end_hour=8,
             lockouts={},
             rain=RainContext(source_configured=True, gauge_mm=0.0),
+            evidence=_TRUSTED,
         )
 
         self.assertEqual(opted_in["status"], "confirmed")
@@ -1698,6 +1711,7 @@ class CatchUpCutoverTests(unittest.TestCase):
             "safe_window_end_hour": 8,
             "lockouts": {},
             "rain": RainContext(source_configured=True, gauge_mm=0.0),
+            "evidence": _TRUSTED,
         }
         cases = (
             ({"controller_available": False, "rain_active": False, "rain_delay_active": False, "standby_active": False}, "controller_unavailable"),

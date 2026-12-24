@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
 import json
@@ -62,7 +62,9 @@ from .const import (
 )
 from .catch_up_rules import (
     history_block_reason,
+    EvidenceContext,
     RainContext,
+    evidence_block_reason,
     forecast_today_mm,
     gauge_mm,
     prune_lockouts,
@@ -234,6 +236,7 @@ class ScheduleSnapshot:
     threshold_mm: float | None
     observed_mm: float | None
     skip_event_id: str | None = None
+    skip_event_ms: int | None = None
     predicted_mm: float | None = None
     not_needed_reason: str = "rain_satisfied"
     moisture_last_updated: str | None = None
@@ -289,6 +292,8 @@ class RachioEvidenceSnapshot:
     upcoming_runs: tuple[dict[str, object], ...] = ()
     upcoming_runs_status: str = "unavailable"
     upcoming_runs_updated_at: str | None = None
+    captured_at: str | None = None
+    rule_zone_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1699,6 +1704,7 @@ def apply_moisture_mapping(
                 policy_mode=schedule.policy_mode,
                 policy_basis=schedule.policy_basis,
                 skip_event_id=schedule.skip_event_id,
+                skip_event_ms=schedule.skip_event_ms,
                 predicted_mm=schedule.predicted_mm,
                 not_needed_reason=schedule.not_needed_reason,
                 schedule_entity_id=schedule.schedule_entity_id,
@@ -2921,6 +2927,7 @@ def evaluate_catch_up_decision(
     lockouts: dict[str, dict[str, object]],
     history_since: datetime | None = None,
     rain: RainContext = RainContext(),
+    evidence: EvidenceContext = EvidenceContext(),
 ) -> dict[str, object]:
     """Evaluate the current site-level catch-up decision."""
     latest_decision: dict[str, object] = {
@@ -2952,6 +2959,20 @@ def evaluate_catch_up_decision(
                         {
                             "status": "deferred",
                             "reason": "controller_unavailable",
+                            "schedule_name": schedule.name,
+                            "zone_label": schedule.zone_entity_id or schedule.name,
+                            "zone_entity_id": schedule.zone_entity_id,
+                            "runtime_minutes": schedule.runtime_minutes,
+                            "summary": summary,
+                            "decision_key": decision_key,
+                            "event_id": None,
+                        }
+                    )
+                elif evidence_reason := evidence_block_reason(evidence):
+                    concrete_defers.append(
+                        {
+                            "status": "deferred",
+                            "reason": evidence_reason,
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -3034,6 +3055,8 @@ def evaluate_catch_up_decision(
                         {
                             "status": "confirmed",
                             "reason": "confirmed_skip",
+                            "rule_id": schedule.rule_id,
+                            "skip_event_ms": schedule.skip_event_ms,
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -3437,6 +3460,7 @@ def build_rachio_evidence(
                 policy_mode=policy_mode,
                 policy_basis=policy_basis,
                 skip_event_id=str(skip_event.get("id") or skip_event["eventDate"]) if skip_event else None,
+                skip_event_ms=int(skip_event["eventDate"]) if skip_event else None,
                 predicted_mm=predicted_mm,
                 not_needed_reason=not_needed_reason,
                 schedule_entity_id=schedule_entity_id,
@@ -3467,6 +3491,8 @@ def build_rachio_evidence(
 
     schedule_snapshots.sort(key=lambda snapshot: snapshot.name.lower())
     return RachioEvidenceSnapshot(
+        captured_at=now.isoformat(),
+        rule_zone_ids=rule_zone_map,
         controller_name=controller_name,
         controller_id=controller_id,
         last_event_summary=summarize_event(latest_event),
@@ -3957,6 +3983,44 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             return False
         return True
 
+    async def _async_fresh_block_reason(
+        self, decision: dict[str, object]
+    ) -> str | None:
+        """Re-read Rachio events just before a start; any doubt means no start."""
+        evidence = self._cached_evidence
+        data = {**self.entry.data, **self.entry.options}
+        linked_entry = self.hass.config_entries.async_get_entry(
+            data.get(CONF_RACHIO_CONFIG_ENTRY_ID, "")
+        )
+        api_key = linked_entry.data.get(CONF_API_KEY) if linked_entry else None
+        rule_id = str(decision.get("rule_id") or "")
+        skip_ms = decision.get("skip_event_ms")
+        if evidence is None or not api_key or not rule_id or skip_ms is None:
+            return "fresh_check_unavailable"
+        if rule_id not in evidence.rule_zone_ids:
+            return "fresh_check_unavailable"
+        now = dt_util.now()
+        try:
+            events = await self.hass.async_add_executor_job(
+                partial(
+                    RachioClient(str(api_key)).list_device_events,
+                    evidence.controller_id,
+                    start=now - timedelta(hours=EVENT_LOOKBACK_HOURS),
+                    end=now,
+                )
+            )
+        except (RachioClientError, ValueError):
+            return "fresh_check_unavailable"
+        if watering_since_skip(
+            events,
+            skip_event_ms=int(skip_ms),
+            rule_id=rule_id,
+            own_zone_ids=evidence.rule_zone_ids[rule_id],
+            rule_zone_map=evidence.rule_zone_ids,
+        ):
+            return "watered_since_skip"
+        return None
+
     async def _async_execute_catch_up_decision(
         self,
         decision: dict[str, object],
@@ -3974,6 +4038,8 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         if decision_key and decision_key in self._lockouts:
             raise ValueError("The current catch-up decision was already executed.")
 
+        if block := await self._async_fresh_block_reason(decision):
+            raise ValueError(f"Catch-up was not started: {block}.")
         executed = dict(decision)
         executed["decision_at"] = executed.get("decision_at") or current.isoformat()
         self._lockouts[decision_key] = {
@@ -4358,6 +4424,15 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 safe_window_end_hour=safe_window_end_hour,
                 lockouts=self._lockouts,
                 history_since=self._history_since,
+                evidence=EvidenceContext(
+                    age=(
+                        current - datetime.fromisoformat(evidence.captured_at)
+                        if evidence.captured_at
+                        else None
+                    ),
+                    health=health,
+                    signals=(rain_state, rain_delay_state, standby_state),
+                ),
                 rain=RainContext(
                     source_configured=rain_source_mode != RAIN_SOURCE_MODE_NONE,
                     gauge_mm=gauge_mm(

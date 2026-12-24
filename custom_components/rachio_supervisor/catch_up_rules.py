@@ -185,3 +185,26 @@ def rain_block_reason(
     else:
         total = seen + predicted_mm
     return "rain_satisfied" if total >= threshold_mm else None
+
+
+MAX_EVIDENCE_AGE = timedelta(minutes=30)
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceContext:
+    """How much the controller evidence can be trusted right now. The default trusts nothing."""
+
+    age: timedelta | None = None
+    health: str = "unknown"
+    signals: tuple[str, ...] = ()
+
+
+def evidence_block_reason(evidence: EvidenceContext) -> str | None:
+    """Return why the evidence is too old, unhealthy or unclear to start watering."""
+    if evidence.age is None or evidence.age < timedelta(0) or evidence.age > MAX_EVIDENCE_AGE:
+        return "evidence_stale"
+    if evidence.health != "healthy":
+        return "evidence_unhealthy"
+    if any(signal not in {"on", "off"} for signal in evidence.signals):
+        return "controller_signal_unknown"
+    return None

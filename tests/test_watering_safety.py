@@ -470,5 +470,64 @@ class RainSeenAndExpectedTests(WateringCase):
         self.assertEqual(self.reason(), "no_rain_source")
 
 
+class EvidenceMustBeFreshAndClearTests(WateringCase):
+    """Old evidence, an unhealthy link or an unclear signal means no start."""
+
+    def reason(self) -> str:
+        return self.coordinator._latest_catch_up_decision["reason"]
+
+    def test_evidence_older_than_thirty_minutes_does_not_start(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+        self.coordinator._lockouts.clear()
+        self.coordinator._cached_evidence.captured_at = self.world.at(2, 50).isoformat()
+        self.tick(reconcile=False)
+        self.assertEqual(len(self.world.starts), 1)
+        self.assertEqual(self.reason(), "evidence_stale")
+
+    def test_evidence_from_the_future_does_not_start(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick(reconcile=True)
+        self.coordinator._cached_evidence.captured_at = self.world.at(5, 0).isoformat()
+        self.coordinator._lockouts.clear()
+        self.tick(reconcile=False)
+        self.assertEqual(self.reason(), "evidence_stale")
+
+    def test_an_unhealthy_link_does_not_start(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.world.events_fail_after = 0
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_an_unknown_rain_delay_signal_does_not_start(self) -> None:
+        self.world.states["binary_sensor.delay"] = "unavailable"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "controller_signal_unknown")
+
+    def test_a_missing_standby_signal_does_not_start(self) -> None:
+        del self.world.states["binary_sensor.standby"]
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_a_run_that_appears_just_before_the_start_stops_it(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.tick(reconcile=True)
+        self.assertEqual(len(self.world.starts), 1)
+        self.coordinator._lockouts.clear()
+        self.world.watering(self.world.at(3, 31), rule="rule-a", zone="zone-1")
+        self.tick(reconcile=False)  # cached evidence still says "nothing ran"
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_failed_fresh_read_does_not_start(self) -> None:
+        self.world.skip(self.world.at(1))
+        self.world.events_fail_after = 1  # the evidence read works, the re-read fails
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+
 if __name__ == "__main__":
     unittest.main()
