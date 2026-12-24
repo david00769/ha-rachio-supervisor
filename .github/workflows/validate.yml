@@ -60,3 +60,18 @@ jobs:
         run: |
           uv run --no-project --python 3.14 --with-requirements tests/requirements-homeassistant.txt \
             python -m unittest -v tests.test_reporting_homeassistant tests.test_catch_up_homeassistant
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          # PolyForm is not a license HACS recognises; brand images are not submitted.
+          ignore: brands license
