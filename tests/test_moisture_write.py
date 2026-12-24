@@ -177,5 +177,40 @@ class RachioReceivesAFractionTests(unittest.TestCase):
         self.assertEqual(sent, [{"id": "zone-1", "percent": 0.24}])
 
 
+class WriteServicesTests(unittest.TestCase):
+    def registered(self, garden):
+        handlers = {}
+
+        class _Services:
+            def has_service(self, *_a):
+                return False
+
+            def async_register(self, domain, service, handler, schema=None):
+                handlers[service] = handler
+
+        garden.hass.services = _Services()
+        integration_init._async_register_services(garden.hass)
+        return handlers
+
+    def test_the_write_services_work_when_home_assistant_calls_them(self) -> None:
+        garden = Garden(snapshot())
+        handlers = self.registered(garden)
+        call = SimpleNamespace(data={"schedule_entity_id": "switch.one"})
+        with patch.object(integration_init, "RachioClient", garden.client):
+            asyncio.run(handlers["write_moisture_now"](call))
+            asyncio.run(handlers["write_recommended_moisture_now"](SimpleNamespace(data={})))
+        self.assertEqual(len(garden.writes), 2)
+
+    def test_a_failed_rachio_call_becomes_a_service_error(self) -> None:
+        garden = Garden(snapshot(), client_raises=True)
+        handlers = self.registered(garden)
+        call = SimpleNamespace(data={"schedule_entity_id": "switch.one"})
+        with patch.object(integration_init, "RachioClient", garden.client):
+            with self.assertRaises(integration_init.HomeAssistantError):
+                asyncio.run(handlers["write_moisture_now"](call))
+            with self.assertRaises(integration_init.HomeAssistantError):
+                asyncio.run(handlers["write_recommended_moisture_now"](SimpleNamespace(data={})))
+
+
 if __name__ == "__main__":
     unittest.main()

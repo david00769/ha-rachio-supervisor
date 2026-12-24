@@ -31,7 +31,7 @@ from .coordinator import (
     ScheduleSnapshot,
     moisture_write_block_reason,
 )
-from .rachio_api import RachioClient
+from .rachio_api import RachioClient, RachioClientError
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CALENDAR]
 STATIC_REGISTERED_KEY = f"{DOMAIN}_static_paths_registered"
@@ -292,11 +292,20 @@ async def _async_write_schedule_moisture_value(
 
     moisture_percent = max(0.0, min(100.0, moisture_percent))
     client = RachioClient(str(api_key))
-    await hass.async_add_executor_job(
-        client.set_zone_moisture_percent,
-        schedule.controller_zone_id,
-        moisture_percent,
-    )
+    try:
+        await hass.async_add_executor_job(
+            client.set_zone_moisture_percent,
+            schedule.controller_zone_id,
+            moisture_percent,
+        )
+    except RachioClientError as exc:
+        coordinator.record_moisture_write(
+            status="rejected_api_error",
+            schedule_name=schedule.name,
+            moisture_value=f"{moisture_percent:g}",
+            rule_id=schedule.rule_id,
+        )
+        raise HomeAssistantError(f"Rachio did not accept the moisture value: {exc}") from exc
     coordinator.record_moisture_write(
         status=success_status,
         schedule_name=schedule.name,
@@ -500,6 +509,12 @@ def _async_register_services(hass: HomeAssistant) -> Callable[[], None]:
     async def _handle_quick_run_zone(call: ServiceCall) -> None:
         await _async_handle_quick_run_zone(hass, call)
 
+    async def _handle_write_moisture_now(call: ServiceCall) -> None:
+        await _async_handle_write_moisture_now(hass, call)
+
+    async def _handle_write_recommended_moisture_now(call: ServiceCall) -> None:
+        await _async_handle_write_recommended_moisture_now(hass, call)
+
     async def _handle_ack(call: ServiceCall) -> None:
         await _async_handle_acknowledge_recommendation(hass, call)
 
@@ -543,7 +558,7 @@ def _async_register_services(hass: HomeAssistant) -> Callable[[], None]:
     hass.services.async_register(
         DOMAIN,
         SERVICE_WRITE_MOISTURE_NOW,
-        _async_handle_write_moisture_now,
+        _handle_write_moisture_now,
         schema=vol.Schema(
             {
                 vol.Optional("schedule_name"): cv.string,
@@ -555,7 +570,7 @@ def _async_register_services(hass: HomeAssistant) -> Callable[[], None]:
     hass.services.async_register(
         DOMAIN,
         SERVICE_WRITE_RECOMMENDED_MOISTURE_NOW,
-        _async_handle_write_recommended_moisture_now,
+        _handle_write_recommended_moisture_now,
         schema=vol.Schema({vol.Optional("site_name"): cv.string}),
     )
     hass.services.async_register(
