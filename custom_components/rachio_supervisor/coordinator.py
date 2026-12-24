@@ -2899,7 +2899,7 @@ def build_rachio_weather_outlook(
     summary = "; ".join(summary_parts) or "Forecast available; no compact weather summary reported."
     return {
         "status": "forecast_available",
-
+        "days_dated": days_are_dated,
         "source": "rachio_public_forecast",
         "used_for_actual_rain": False,
         "heat_assist_state": "weather_outlook_only",
@@ -4552,6 +4552,11 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                         rain_resolution.value, rain_resolution.unit, rain_resolution.status
                     ),
                     forecast_today_mm=forecast_today_mm(weather_outlook),
+                    forecast_undated=(
+                        isinstance(weather_outlook, dict)
+                        and weather_outlook.get("status") == "forecast_available"
+                        and weather_outlook.get("days_dated") is not True
+                    ),
                 ),
             )
             for _attempt in range(4):

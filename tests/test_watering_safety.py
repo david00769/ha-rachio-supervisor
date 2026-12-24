@@ -767,5 +767,17 @@ class OneStartAtATimeTests(WateringCase):
         self.assertEqual(len(self.world.starts), 1)
 
 
+class UndatedForecastTests(WateringCase):
+    def test_a_forecast_without_dates_does_not_stand_in_for_today(self) -> None:
+        self.world.forecast = {
+            "current": {"calculatedPrecip": 0},
+            "forecast": [{"calculatedPrecip": 0.0}, {"calculatedPrecip": 12}],
+        }
+        self.world.states["sensor.gauge"] = "1.0"
+        self.world.skip(self.world.at(1), observed="1.0", predicted="9.0")
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

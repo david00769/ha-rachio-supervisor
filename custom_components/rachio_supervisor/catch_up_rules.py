@@ -175,6 +175,7 @@ class RainContext:
     source_configured: bool = False
     gauge_mm: float | None = None
     forecast_today_mm: float | None = None
+    forecast_undated: bool = False
 
 
 def gauge_mm(value: object, unit: object, status: object) -> float | None:
@@ -195,6 +196,8 @@ def forecast_today_mm(outlook: dict[str, object] | None) -> float | None:
     """Return today's forecast rain in mm; None when the forecast is unavailable or unusable."""
     if not isinstance(outlook, dict) or outlook.get("status") != "forecast_available":
         return None
+    if outlook.get("days_dated") is not True:
+        return None  # without dates the first item cannot be called today
     for item in outlook.get("forecast") or []:
         if isinstance(item, dict) and item.get("label") == "today":
             value = item.get("precip_mm")
@@ -223,6 +226,8 @@ def rain_block_reason(
     if rain.gauge_mm is None:
         return "rain_gauge_unavailable"
     seen = max(observed_mm, rain.gauge_mm)
+    if rain.forecast_undated:
+        return "rain_forecast_undated"
     if rain.forecast_today_mm is not None:
         total = max(seen, rain.forecast_today_mm)
     elif predicted_mm is None:
