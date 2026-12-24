@@ -4019,6 +4019,16 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                 rule_id=schedule.rule_id,
             )
 
+    def _gauge_age(self, mode: str, entity_id: str, current: datetime) -> timedelta | None:
+        """How long ago the rain gauge entity last reported; None when it gives no time."""
+        if mode != RAIN_SOURCE_MODE_ENTITY or not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        reported = getattr(state, "last_reported", None)
+        if not isinstance(reported, datetime) or reported.tzinfo is None:
+            return None
+        return current - reported
+
     async def _async_load_lockouts(self, current: datetime) -> None:
         """Load answered skips once. If they cannot be read, older skips are left alone.
 
@@ -4600,6 +4610,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                         rain_resolution.value, rain_resolution.unit, rain_resolution.status
                     ),
                     forecast_today_mm=forecast_today_mm(weather_outlook),
+                    gauge_age=self._gauge_age(rain_source_mode, rain_actuals_entity, current),
                     forecast_undated=(
                         isinstance(weather_outlook, dict)
                         and weather_outlook.get("status") == "forecast_available"

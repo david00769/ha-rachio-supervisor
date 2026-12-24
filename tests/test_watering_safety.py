@@ -855,5 +855,20 @@ class SavedRecordIsReadBackTests(WateringCase):
         self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "start_not_recorded")
 
 
+class RainGaugeAgeTests(WateringCase):
+    def test_a_gauge_that_has_not_reported_for_hours_blocks_the_start(self) -> None:
+        self.world.gauge_reported = self.world.now - timedelta(hours=10)
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.coordinator._latest_catch_up_decision["reason"], "rain_gauge_stale")
+
+    def test_a_gauge_that_reported_recently_allows_the_start(self) -> None:
+        self.world.gauge_reported = self.world.now - timedelta(minutes=5)
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

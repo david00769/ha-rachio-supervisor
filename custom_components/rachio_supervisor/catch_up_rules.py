@@ -172,6 +172,7 @@ def prune_lockouts(
     return kept
 
 
+MAX_GAUGE_AGE = timedelta(hours=6)
 MM_PER_UNIT = {"mm": 1.0, "millimeter": 1.0, "millimeters": 1.0, "in": 25.4, "inch": 25.4, "inches": 25.4}
 
 
@@ -183,6 +184,7 @@ class RainContext:
     gauge_mm: float | None = None
     forecast_today_mm: float | None = None
     forecast_undated: bool = False
+    gauge_age: timedelta | None = None
 
 
 def gauge_mm(value: object, unit: object, status: object) -> float | None:
@@ -232,6 +234,8 @@ def rain_block_reason(
         return "no_rain_source"
     if rain.gauge_mm is None:
         return "rain_gauge_unavailable"
+    if rain.gauge_age is not None and not timedelta(0) <= rain.gauge_age <= MAX_GAUGE_AGE:
+        return "rain_gauge_stale"
     seen = max(observed_mm, rain.gauge_mm)
     if rain.forecast_undated:
         return "rain_forecast_undated"
