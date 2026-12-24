@@ -64,6 +64,8 @@ class FakeRachioClient:
         return self.world.forecast
 
     def list_upcoming_runs(self, _controller_id):
+        if self.world.upcoming is None:
+            raise RachioClientError("upcoming unavailable")
         return list(self.world.upcoming)
 
 
@@ -574,6 +576,123 @@ class ControllerClockTests(WateringCase):
         self.world.skip(self.world.at(1))
         self.tick()
         self.assertEqual(self.world.starts, [])
+
+
+class OneSafeStartTests(WateringCase):
+    """The start itself: nothing else running, nothing due, a known target, never twice."""
+
+    def reason(self) -> str:
+        return self.coordinator._latest_catch_up_decision["reason"]
+
+    def run_at(self, start: datetime, minutes: int = 10, *, skipped: bool = False) -> None:
+        self.world.upcoming.append({
+            "startTime": start.isoformat(), "endTime": (start + timedelta(minutes=minutes)).isoformat(),
+            "scheduleRuleId": "rule-b", "skipped": skipped,
+            "zones": [] if skipped else [{"zoneId": "zone-2", "zoneNumber": 2,
+                                          "zoneName": "Two", "duration": minutes * 60}],
+        })
+
+    def test_a_zone_that_is_on_blocks_the_start(self) -> None:
+        self.world.states["switch.zone_3"] = "on"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "watering_in_progress")
+
+    def test_a_zone_that_cannot_be_read_is_not_taken_to_be_off(self) -> None:
+        self.world.states["switch.zone_3"] = "unavailable"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_an_unavailable_target_zone_blocks_the_start(self) -> None:
+        self.world.states["switch.zone_1"] = "unavailable"
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertNotEqual(self.coordinator._latest_catch_up_decision["status"], "executed")
+
+    def test_a_scheduled_run_starting_within_the_runtime_blocks_the_start(self) -> None:
+        self.run_at(self.world.at(3, 36))
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "run_due_soon")
+
+    def test_a_scheduled_run_in_progress_during_a_soak_pause_blocks_the_start(self) -> None:
+        self.run_at(self.world.at(3, 20), minutes=30)  # no zone shows on during the soak
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_a_scheduled_run_hours_away_or_skipped_does_not_block(self) -> None:
+        self.run_at(self.world.at(3, 36), skipped=True)
+        self.run_at(self.world.at(6, 0))
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_an_unreadable_upcoming_list_blocks_the_start(self) -> None:
+        self.world.upcoming = None  # the fake raises on iteration
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+
+    def test_a_failed_start_is_never_retried_and_does_not_crash_the_update(self) -> None:
+        async def failing(domain, name, data=None, **_kwargs):
+            self.world.service_calls.append((domain, name, dict(data or {})))
+            raise RuntimeError("controller offline")
+
+        self.hass.services.async_call = failing
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.tick(self.world.at(3, 45))
+        self.tick(self.world.at(4, 0))
+        self.assertEqual(len(self.world.starts), 1)
+        self.assertEqual(self.coordinator._lockouts["rule-a|evt-skip-1"]["status"], "failed")
+
+    def test_a_schedule_with_two_zones_waits_and_does_not_hold_up_another(self) -> None:
+        self.auto_schedules = ["switch.sched_a", "switch.sched_b"]
+        self.entry.data["auto_catch_up_schedule_entities"] = list(self.auto_schedules)
+        self.world.controller["scheduleRules"][1]["zones"].append({"zoneId": "zone-3", "duration": 60})
+        self.world.skip(self.world.at(1), rule="rule-b", event_id="evt-b")
+        self.world.skip(self.world.at(1), rule="rule-a", event_id="evt-a")
+        self.tick()
+        self.assertEqual([call["entity_id"] for call in self.world.starts], ["switch.zone_1"])
+
+    def test_a_schedule_without_a_known_runtime_waits(self) -> None:
+        del self.world.controller["scheduleRules"][0]["totalDuration"]
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts, [])
+        self.assertEqual(self.reason(), "runtime_unknown")
+
+    def test_the_runtime_is_capped_at_sixty_minutes(self) -> None:
+        self.world.controller["scheduleRules"][0]["totalDuration"] = 7200
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.world.starts[0]["duration"], 60)
+
+    def test_the_manual_service_shares_the_same_checks(self) -> None:
+        self.entry.data["observe_first"] = True
+        self.world.skip(self.world.at(1))
+        self.tick()
+        self.assertEqual(self.reason(), "confirmed_skip")
+
+        async def no_refresh():
+            return None
+
+        self.coordinator.async_request_refresh = no_refresh
+        self.world.states["switch.zone_2"] = "on"
+        with self.assertRaises(ValueError):
+            asyncio.run(self.coordinator.async_run_catch_up_now())
+        self.assertEqual(self.world.starts, [])
+        self.world.states["switch.zone_2"] = "off"
+        asyncio.run(self.coordinator.async_run_catch_up_now())
+        self.assertEqual(len(self.world.starts), 1)
+        with self.assertRaises(ValueError):
+            asyncio.run(self.coordinator.async_run_catch_up_now())
+        self.assertEqual(len(self.world.starts), 1)
 
 
 if __name__ == "__main__":

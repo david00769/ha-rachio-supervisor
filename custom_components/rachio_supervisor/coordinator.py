@@ -64,12 +64,14 @@ from .catch_up_rules import (
     history_block_reason,
     EvidenceContext,
     controller_now,
+    MAX_RUNTIME_MINUTES,
     RainContext,
     evidence_block_reason,
     forecast_today_mm,
     gauge_mm,
     prune_lockouts,
     rain_block_reason,
+    start_block_reason,
     rule_zone_ids,
     timing_block_reason,
     watering_since_skip,
@@ -238,6 +240,8 @@ class ScheduleSnapshot:
     observed_mm: float | None
     skip_event_id: str | None = None
     skip_event_ms: int | None = None
+    runtime_known: bool = True
+    zone_count: int = 1
     predicted_mm: float | None = None
     not_needed_reason: str = "rain_satisfied"
     moisture_last_updated: str | None = None
@@ -1707,6 +1711,8 @@ def apply_moisture_mapping(
                 policy_basis=schedule.policy_basis,
                 skip_event_id=schedule.skip_event_id,
                 skip_event_ms=schedule.skip_event_ms,
+                runtime_known=schedule.runtime_known,
+                zone_count=schedule.zone_count,
                 predicted_mm=schedule.predicted_mm,
                 not_needed_reason=schedule.not_needed_reason,
                 schedule_entity_id=schedule.schedule_entity_id,
@@ -2930,6 +2936,7 @@ def evaluate_catch_up_decision(
     history_since: datetime | None = None,
     rain: RainContext = RainContext(),
     evidence: EvidenceContext = EvidenceContext(),
+    blocked: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Evaluate the current site-level catch-up decision."""
     latest_decision: dict[str, object] = {
@@ -3045,6 +3052,25 @@ def evaluate_catch_up_decision(
                         {
                             "status": "deferred",
                             "reason": timing_reason,
+                            "schedule_name": schedule.name,
+                            "zone_label": schedule.zone_entity_id or schedule.name,
+                            "zone_entity_id": schedule.zone_entity_id,
+                            "runtime_minutes": schedule.runtime_minutes,
+                            "summary": summary,
+                            "decision_key": decision_key,
+                            "event_id": None,
+                        }
+                    )
+                elif structural := (
+                    "zone_unresolved" if not schedule.zone_entity_id
+                    else "multi_zone_schedule" if schedule.zone_count != 1
+                    else "runtime_unknown" if not schedule.runtime_known
+                    else (blocked or {}).get(decision_key)
+                ):
+                    concrete_defers.append(
+                        {
+                            "status": "deferred",
+                            "reason": structural,
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -3465,6 +3491,9 @@ def build_rachio_evidence(
                 policy_basis=policy_basis,
                 skip_event_id=str(skip_event.get("id") or skip_event["eventDate"]) if skip_event else None,
                 skip_event_ms=int(skip_event["eventDate"]) if skip_event else None,
+                runtime_known=isinstance(rule.get("totalDuration"), int)
+                and rule["totalDuration"] > 0,
+                zone_count=len(rule_zone_map[rule_id]),
                 predicted_mm=predicted_mm,
                 not_needed_reason=not_needed_reason,
                 schedule_entity_id=schedule_entity_id,
@@ -3567,6 +3596,14 @@ def _apply_schedule_next_runs(evidence: RachioEvidenceSnapshot) -> None:
             ),
             None,
         )
+
+
+class CatchUpBlocked(ValueError):
+    """A catch-up start was refused; `reason` says why."""
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message or f"Catch-up was not started: {reason}.")
+        self.reason = reason
 
 
 def _lockout_store(hass: HomeAssistant, entry_id: str):
@@ -4024,7 +4061,30 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             rule_zone_map=evidence.rule_zone_ids,
         ):
             return "watered_since_skip"
-        return None
+        zone_entity_id = str(decision.get("zone_entity_id") or "")
+        zone_switches = tuple(getattr(self, "_zone_switches", ()))
+        target = self.hass.states.get(zone_entity_id)
+        zone_states = {}
+        for entity_id in zone_switches:
+            state = self.hass.states.get(entity_id)
+            zone_states[entity_id] = state.state if state is not None else "unknown"
+        try:
+            upcoming = normalize_upcoming_runs(
+                await self.hass.async_add_executor_job(
+                    RachioClient(str(api_key)).list_upcoming_runs, evidence.controller_id
+                )
+            )
+        except (RachioClientError, ValueError):
+            return "upcoming_runs_unknown"
+        return start_block_reason(
+            target_state=target.state if target is not None else None,
+            zone_states=zone_states,
+            upcoming_runs=[run for run in upcoming if not run.get("skipped")],
+            current=now,
+            runtime_minutes=min(
+                int(decision.get("runtime_minutes", 0) or 0), MAX_RUNTIME_MINUTES
+            ),
+        )
 
     async def _async_execute_catch_up_decision(
         self,
@@ -4044,7 +4104,7 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             raise ValueError("The current catch-up decision was already executed.")
 
         if block := await self._async_fresh_block_reason(decision):
-            raise ValueError(f"Catch-up was not started: {block}.")
+            raise CatchUpBlocked(str(block))
         executed = dict(decision)
         executed["decision_at"] = executed.get("decision_at") or current.isoformat()
         self._lockouts[decision_key] = {
@@ -4055,16 +4115,27 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         }
         if not await self._async_save_lockouts(current):
             del self._lockouts[decision_key]
-            raise ValueError("The catch-up start was not recorded, so it was not run.")
-        await self.hass.services.async_call(
-            "rachio",
-            "start_watering",
-            {
-                "entity_id": str(zone_entity_id),
-                "duration": int(executed.get("runtime_minutes", 0) or 0),
-            },
-            blocking=True,
-        )
+            raise CatchUpBlocked(
+                "start_not_recorded", "The catch-up start was not recorded, so it was not run."
+            )
+        try:
+            await self.hass.services.async_call(
+                "rachio",
+                "start_watering",
+                {
+                    "entity_id": str(zone_entity_id),
+                    "duration": min(
+                        int(executed.get("runtime_minutes", 0) or 0), MAX_RUNTIME_MINUTES
+                    ),
+                },
+                blocking=True,
+            )
+        except Exception as err:  # the start may or may not have happened: never retry it
+            self._lockouts[decision_key]["status"] = "failed"
+            await self._async_save_lockouts(current)
+            raise CatchUpBlocked(
+                "start_failed", f"The catch-up start failed and will not be retried: {err}"
+            ) from err
         executed["status"] = "executed"
         executed["execution_source"] = source
         self._lockouts[decision_key]["status"] = "executed"
@@ -4419,7 +4490,10 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                         f"moisture_sensor_problem:{schedule.name}:{schedule.moisture_quality_note}"
                     )
             context_controller_available = connectivity not in {"off", "missing", "unavailable"}
-            decision = evaluate_catch_up_decision(
+            self._zone_switches = tuple(linked_entities.zone_switches)
+            blocked_starts: dict[str, str] = {}
+            decision = {}
+            evaluate_args = dict(
                 current=current,
                 schedules=schedule_snapshots,
                 controller_available=context_controller_available,
@@ -4447,24 +4521,28 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
                     forecast_today_mm=forecast_today_mm(weather_outlook),
                 ),
             )
-            decision["decision_at"] = current.isoformat()
-            if (
-                decision["status"] == "confirmed"
-                and not observe_first
-                and decision.get("zone_entity_id")
-            ):
+            for _attempt in range(4):
+                decision = evaluate_catch_up_decision(**evaluate_args, blocked=blocked_starts)
+                decision["decision_at"] = current.isoformat()
+                if not (
+                    decision["status"] == "confirmed"
+                    and not observe_first
+                    and decision.get("zone_entity_id")
+                ):
+                    break
                 try:
                     decision = await self._async_execute_catch_up_decision(
                         decision,
                         current=current,
                         source="automatic_supervision",
                     )
-                except ValueError:
-                    decision = {
-                        **decision,
-                        "status": "deferred",
-                        "reason": "start_not_recorded",
-                    }
+                    break
+                except ValueError as err:
+                    # Blocked, not started. Leave this one aside for this tick so it
+                    # cannot hold up another confirmed schedule.
+                    blocked_starts[str(decision["decision_key"])] = getattr(
+                        err, "reason", "start_blocked"
+                    )
             self._latest_catch_up_decision = decision
             if notifications_enabled and decision["status"] in {"executed", "deferred"}:
                 decision_key = str(decision["decision_key"])

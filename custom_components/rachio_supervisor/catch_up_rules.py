@@ -226,3 +226,43 @@ def evidence_block_reason(evidence: EvidenceContext) -> str | None:
     if controller_now(datetime.fromtimestamp(0).astimezone(), evidence.time_zone) is None:
         return "controller_time_zone_unknown"
     return None
+
+
+MAX_RUNTIME_MINUTES = 60
+UNUSABLE_STATES = frozenset({"unavailable", "unknown", "", "none"})
+
+
+def start_block_reason(
+    *,
+    target_state: object,
+    zone_states: dict[str, object],
+    upcoming_runs: list[dict[str, object]],
+    current: datetime,
+    runtime_minutes: int,
+) -> str | None:
+    """Return why a start right now could disturb or fail to reach the garden.
+
+    Starting a zone stops whatever is watering, so refuse while any zone is on
+    or while a scheduled run is in progress or begins within the runtime. A
+    soak pause shows no zone on, so the upcoming runs are checked as well.
+    An unreadable zone is never taken to be off.
+    """
+    if str(target_state).lower() in UNUSABLE_STATES:
+        return "zone_unavailable"
+    if not zone_states:
+        return "zones_unknown"
+    for state in zone_states.values():
+        if str(state).lower() in UNUSABLE_STATES:
+            return "zone_state_unknown"
+        if state == "on":
+            return "watering_in_progress"
+    finish = current + timedelta(minutes=runtime_minutes)
+    for run in upcoming_runs:
+        try:
+            start = datetime.fromisoformat(str(run["start"]))
+            end = datetime.fromisoformat(str(run["end"]))
+        except (KeyError, ValueError):
+            return "upcoming_runs_unknown"
+        if start <= finish and end > current:
+            return "run_due_soon"
+    return None
