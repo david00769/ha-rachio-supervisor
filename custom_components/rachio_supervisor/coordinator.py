@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime, timedelta, timezone
@@ -69,7 +70,9 @@ from .catch_up_rules import (
     evidence_block_reason,
     forecast_today_mm,
     gauge_mm,
+    own_start_after_skip,
     prune_lockouts,
+    recent_start_block_reason,
     rain_block_reason,
     start_block_reason,
     rule_zone_ids,
@@ -2896,6 +2899,7 @@ def build_rachio_weather_outlook(
     summary = "; ".join(summary_parts) or "Forecast available; no compact weather summary reported."
     return {
         "status": "forecast_available",
+
         "source": "rachio_public_forecast",
         "used_for_actual_rain": False,
         "heat_assist_state": "weather_outlook_only",
@@ -3024,11 +3028,17 @@ def evaluate_catch_up_decision(
                             "event_id": None,
                         }
                     )
-                elif decision_key in lockouts:
+                elif decision_key in lockouts or own_start_after_skip(
+                    lockouts, schedule.rule_id, schedule.skip_event_ms
+                ):
                     concrete_defers.append(
                         {
                             "status": "deferred",
-                            "reason": "duplicate_event_lockout",
+                            "reason": (
+                                "start_failed"
+                                if lockouts.get(decision_key, {}).get("status") == "failed"
+                                else "duplicate_event_lockout"
+                            ),
                             "schedule_name": schedule.name,
                             "zone_label": schedule.zone_entity_id or schedule.name,
                             "zone_entity_id": schedule.zone_entity_id,
@@ -4100,8 +4110,26 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
         if not zone_entity_id:
             raise ValueError("The current catch-up decision has no resolved zone entity.")
         decision_key = str(decision.get("decision_key") or "")
+        async with self.__dict__.setdefault("_start_lock", asyncio.Lock()):
+            return await self._async_execute_locked(decision, current, source, decision_key)
+
+    async def _async_execute_locked(
+        self,
+        decision: dict[str, object],
+        current: datetime,
+        source: str,
+        decision_key: str,
+    ) -> dict[str, object]:
+        """Check, record and start as one step; callers hold the start lock."""
+        zone_entity_id = decision.get("zone_entity_id")
         if decision_key and decision_key in self._lockouts:
             raise ValueError("The current catch-up decision was already executed.")
+        if own_start_after_skip(
+            self._lockouts, str(decision.get("rule_id") or ""), decision.get("skip_event_ms")
+        ):
+            raise CatchUpBlocked("duplicate_event_lockout")
+        if recent := recent_start_block_reason(self._lockouts, current):
+            raise CatchUpBlocked(recent)
 
         if block := await self._async_fresh_block_reason(decision):
             raise CatchUpBlocked(str(block))
@@ -4112,6 +4140,11 @@ class RachioSupervisorCoordinator(DataUpdateCoordinator[SupervisorSnapshot]):
             "decision_at": executed["decision_at"],
             "status": "starting",
             "source": source,
+            "rule_id": executed.get("rule_id"),
+            "started_at": current.isoformat(),
+            "runtime_minutes": min(
+                int(executed.get("runtime_minutes", 0) or 0), MAX_RUNTIME_MINUTES
+            ),
         }
         if not await self._async_save_lockouts(current):
             del self._lockouts[decision_key]

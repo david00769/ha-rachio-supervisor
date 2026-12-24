@@ -695,5 +695,77 @@ class OneSafeStartTests(WateringCase):
         self.assertEqual(len(self.world.starts), 1)
 
 
+class OneStartAtATimeTests(WateringCase):
+    """A start that may still be running holds back every other start."""
+
+    auto_schedules = ["switch.sched_a", "switch.sched_b"]
+
+    def two_schedules_one_zone(self) -> None:
+        self.world.controller["scheduleRules"][1]["zones"] = [{"zoneId": "zone-1", "duration": 600}]
+
+    def skip_both(self) -> None:
+        self.world.skip(self.world.at(1), rule="rule-a", event_id="evt-a")
+        self.world.skip(self.world.at(1), rule="rule-b", event_id="evt-b")
+
+    def test_two_schedules_on_one_zone_water_it_once_while_the_state_lags(self) -> None:
+        self.two_schedules_one_zone()
+        self.skip_both()
+        self.tick()
+        self.tick(self.world.at(3, 35))  # zone state and events have not caught up
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_a_second_zone_waits_for_the_first_to_finish(self) -> None:
+        self.skip_both()
+        self.tick()
+        self.tick(self.world.at(3, 35))
+        self.assertEqual(len(self.world.starts), 1)
+        self.tick(self.world.at(3, 43))  # ten minutes of runtime and two more have passed
+        self.assertEqual(len(self.world.starts), 2)
+
+    def test_a_start_whose_answer_was_lost_still_holds_back_the_next(self) -> None:
+        self.two_schedules_one_zone()
+
+        async def lost(domain, name, data=None, **_kwargs):
+            self.world.service_calls.append((domain, name, dict(data or {})))
+            raise TimeoutError("no answer")
+
+        self.hass.services.async_call = lost
+        self.skip_both()
+        self.tick()
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_the_guard_survives_a_restart(self) -> None:
+        self.skip_both()
+        self.tick()
+        self.coordinator = self.new_coordinator(self.store)
+        self.tick(self.world.at(3, 35))
+        self.assertEqual(len(self.world.starts), 1)
+
+    def test_two_manual_calls_at_once_start_once(self) -> None:
+        self.entry.data["observe_first"] = True
+        self.world.skip(self.world.at(1), rule="rule-a", event_id="evt-a")
+        self.tick()
+
+        async def slow_executor(func, *args):
+            await asyncio.sleep(0)
+            return func(*args)
+
+        async def no_refresh():
+            return None
+
+        self.hass.async_add_executor_job = slow_executor
+        self.coordinator.async_request_refresh = no_refresh
+
+        async def both():
+            return await asyncio.gather(
+                self.coordinator.async_run_catch_up_now(),
+                self.coordinator.async_run_catch_up_now(),
+                return_exceptions=True,
+            )
+
+        asyncio.run(both())
+        self.assertEqual(len(self.world.starts), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -86,6 +86,50 @@ def timing_block_reason(
 
 
 LOCKOUT_RETENTION = timedelta(days=8)
+START_GUARD_MARGIN = timedelta(minutes=2)
+STARTED_RECORD_STATUSES = frozenset({"starting", "executed", "failed"})
+
+
+def recent_start_block_reason(
+    lockouts: dict[str, dict[str, object]], current: datetime
+) -> str | None:
+    """Return a reason while an earlier start may still be running.
+
+    Any start we made, a failed one included (its answer may have been lost),
+    holds back every other start until its runtime plus a margin has passed.
+    A record whose time cannot be read holds everything back.
+    """
+    for value in lockouts.values():
+        if value.get("status") not in STARTED_RECORD_STATUSES:
+            continue
+        try:
+            started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
+            minutes = int(value.get("runtime_minutes", MAX_RUNTIME_MINUTES))
+        except (ValueError, TypeError):
+            return "recent_start"
+        if started.tzinfo is None or current.tzinfo is None:
+            return "recent_start"
+        if current < started + timedelta(minutes=minutes) + START_GUARD_MARGIN:
+            return "recent_start"
+    return None
+
+
+def own_start_after_skip(
+    lockouts: dict[str, dict[str, object]], rule_id: str, skip_event_ms: int | None
+) -> bool:
+    """Return whether we already started this schedule after this skip was written."""
+    if skip_event_ms is None:
+        return False
+    for value in lockouts.values():
+        if value.get("rule_id") != rule_id or value.get("status") not in STARTED_RECORD_STATUSES:
+            continue
+        try:
+            started = datetime.fromisoformat(str(value.get("started_at") or value.get("decision_at")))
+        except ValueError:
+            return True
+        if started.timestamp() * 1000 > skip_event_ms:
+            return True
+    return False
 
 
 def history_block_reason(skip_at_text: object, history_since: datetime | None) -> str | None:
